@@ -62,6 +62,11 @@
           </div>
         </div>
 
+        <div id="mip-view" hidden>
+          <canvas id="mip-canvas"></canvas>
+          <span class="mip-label">3D MIP</span>
+        </div>
+
         <button id="focus-exit" type="button" aria-label="Έξοδος από πλήρη προβολή" data-i18n="focus.exit">Έξοδος</button>
 
         <div id="overlay-tl" class="overlay">
@@ -99,6 +104,7 @@
           <div class="empty-actions">
             <button id="empty-open-btn" class="primary-btn" data-i18n="empty.openFiles">Επιλογή αρχείων</button>
             <button id="empty-folder-btn" class="ghost-btn" data-i18n="empty.openFolder">Επιλογή φακέλου</button>
+            <button id="empty-pacs-btn" class="ghost-btn" data-i18n="open.pacs">PACS / DICOMweb</button>
           </div>
           <p class="hint small" data-i18n="empty.formats">Δέχεται .dcm, αρχεία χωρίς κατάληξη ή .zip</p>
           <button id="empty-lang-btn" class="lang-link" type="button">English</button>
@@ -121,12 +127,14 @@
           <button class="mode-btn" data-mode="distance" aria-pressed="false" data-i18n="mode.distance">Απόσταση</button>
           <button class="mode-btn" data-mode="angle" aria-pressed="false" data-i18n="mode.angle">Γωνία</button>
           <button id="mpr-btn" class="mode-btn" type="button" aria-pressed="false">MPR</button>
+          <button id="mip-btn" class="mode-btn" type="button" aria-pressed="false">3D</button>
           <button id="cine-btn" class="mode-btn" type="button" aria-pressed="false">Cine</button>
           <button id="presets-btn" class="mode-btn" type="button">Presets</button>
           <button id="invert-btn" class="mode-btn" type="button" aria-pressed="false">Invert</button>
           <button id="rotate-btn" class="mode-btn" type="button" data-i18n="mode.rotate">Στροφή</button>
           <button id="flip-btn" class="mode-btn" type="button">Flip</button>
           <button id="clear-measure-btn" class="mode-btn" type="button" data-i18n="mode.clear">Καθαρισμός</button>
+          <button id="export-btn" class="mode-btn" type="button" data-i18n="mode.export">Εξαγωγή</button>
           <button id="lang-btn" class="mode-btn" type="button" data-i18n-aria="lang.switch" data-i18n-title="lang.switch">EN</button>
           <button id="focus-btn" class="mode-btn" type="button" data-i18n="mode.focus">Πλήρης</button>
         </div>

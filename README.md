@@ -22,7 +22,10 @@
   - **Pinch**: ζουμ + μετακίνηση πάντα ενεργό
 - **Δεξιά κάθετη μπάρα τομών** (scrubber) με ένδειξη `n/N`: σύρσιμο ή tap για άλμα κατευθείαν σε οποιαδήποτε τομή (π.χ. 15/128), συγχρονισμένη με κύλιση/wheel
 - **MPR**: τρεις κάθετοι επίπεδοι (AX / COR / SAG, με ένδειξη λοξών επιπέδων) από πολυ-τομική σειρά, συγχρονισμένος σταυροειδής δρομέας με drag/tap/wheel, κοινό W/L + presets + invert· έξοδος συγχρονίζει τομή/W-L πίσω στην απλή προβολή
-- **Μετρήσεις**: Απόσταση (mm) με 2 σημεία, Γωνία (°) με 3 σημεία — SVG overlay ανά τομή, ζωντανή προεπισκόπηση, «Καθαρισμός» για διαγραφή
+- **3D MIP**: περιστρεφόμενη τρισδιάστατη προβολή μέγιστης έντασης από τον όγκο (drag = περιστροφή, wheel = περιστροφή, W/L mode = παράθυρο, presets/invert)
+- **Μετρήσεις**: Απόσταση (mm) με 2 σημεία, Γωνία (°) με 3 σημεία — SVG overlay ανά τομή στην απλή προβολή, ζωντανή προεπισκόπηση· **και στα τρία επίπεδα του MPR** (ανά επίπεδο/τομή, mm/° με φυσική κλίμακα)· «Καθαρισμός» για διαγραφή
+- **Εξαγωγή**: κουμπί «Εξαγωγή» → εικόνα **PNG** (τρέχουσα τομή με W/L/invert/rotation + caption, σύνθετη εικόνα MPR, ή 3D MIP) και **μετρήσεις JSON** (τύπος, τιμή, επίπεδο/τομή, σημεία) — τοπική λήψη αρχείου
+- **PACS / DICOMweb**: επιλογή «PACS / DICOMweb» στο μενού ανοίγματος (ή στην αρχική οθόνη) → URL DICOMweb server (QIDO-RS studies/series + WADO-RS metadata/frames)· θέλει CORS-enabled server, χωρίς αποθήκευση credentials
 - **HU / σήμα**: παρατεταμένο πάτημα (long press) δείχνει τιμή HU σε CT ή σήμα σε MR στο σημείο
 - **Presets & εικόνας**: CT presets (Οστά / Μαλακά μόρια / Πνεύμονας / Εγκέφαλος / Ευρύ / Αυτόματο), σχετικά presets MR, Invert, Στροφή 90°, Flip
 - **Cine**: autoplay τομών με κλικ στο chip (8 → 15 fps → off)
@@ -63,8 +66,9 @@ src/
   glossary.js  Λεξικό όρων MR/CT/US (ελληνικά) + tokenizer για inline όρους
   glossary-en.js Αγγλικές επεξηγήσεις λεξικού (ίδια keys)
   i18n.js      Μεταφράσεις UI (el/en) + data-i18n helpers
-  mpr.js       Φόρτωση όγκου από slices + 3 επίπεδα MPR (crosshair, W/L, invert)
-  main.js      UI, thumbnails, λεξικό, μετρήσεις, presets, cine, focus, MPR ενσωμάτωση
+  mpr.js       Φόρτωση όγκου από slices + 3 επίπεδα MPR (crosshair, W/L, invert, μετρήσεις)
+  mip.js       Απλό 3D MIP (downsample + ray-march projection, περιστροφή με drag)
+  main.js      UI, thumbnails, λεξικό, μετρήσεις, export, PACS, presets, cine, focus, MPR/3D ενσωμάτωση
 scripts/
   make-icons.mjs        PNG εικονίδια PWA (χωρίς εξαρτήσεις)
   test-dicom.mjs        Unit tests λογικής ομαδοποίησης/ταξινόμησης

@@ -7,6 +7,8 @@ import { GLOSSARY, tokenizeTerms } from './glossary.js';
 import { GLOSSARY_EN } from './glossary-en.js';
 import { t, getLang, setLang, applyStaticTranslations } from './i18n.js';
 import { canBuildVolume, loadVolume, createMprView } from './mpr.js';
+import { createMipView } from './mip.js';
+import { wadors } from '@cornerstonejs/dicom-image-loader';
 
 const TOAST_MS = 2800;
 const THUMB_CONCURRENCY = 2;
@@ -76,13 +78,17 @@ const els = {
   emptyOpenBtn: $('empty-open-btn'),
   emptyFolderBtn: $('empty-folder-btn'),
   emptyLangBtn: $('empty-lang-btn'),
+  emptyPacsBtn: $('empty-pacs-btn'),
   seriesPanel: $('series-panel'),
   viewport: $('viewport'),
   measureLayer: $('measure-layer'),
   mprView: $('mpr-view'),
+  mipView: $('mip-view'),
   focusExit: $('focus-exit'),
   toolbarScroll: $('toolbar-scroll'),
   mprBtn: $('mpr-btn'),
+  mipBtn: $('mip-btn'),
+  exportBtn: $('export-btn'),
   cineBtn: $('cine-btn'),
   presetsBtn: $('presets-btn'),
   invertBtn: $('invert-btn'),
@@ -125,6 +131,9 @@ const state = {
   mpr: null,
   mprToken: 0,
   mprDefaultWindow: null,
+  mip: null,
+  mipToken: 0,
+  mipDefaultWindow: null,
   inverted: false,
   cineFps: 0,
   cineTimer: null,
@@ -148,6 +157,10 @@ function renderOverlay() {
   }
   if (state.mpr) {
     updateMprOverlays();
+    return;
+  }
+  if (state.mip) {
+    updateMipOverlays();
     return;
   }
   const view = viewer.getState();
@@ -786,6 +799,9 @@ function renderMeasurements() {
 }
 
 function clearMeasurements() {
+  if (state.mpr) {
+    state.mpr.clearMeasurements();
+  }
   state.measurements = [];
   state.pendingMeasure = { imageId: '', points: [] };
   state.hoverWorld = null;
@@ -914,6 +930,11 @@ function applyWindow(width, level) {
     updateMprOverlays();
     return;
   }
+  if (state.mip) {
+    state.mip.setWindow(width, level);
+    updateMipOverlays();
+    return;
+  }
   viewer.setWindow(width, level);
 }
 
@@ -921,6 +942,9 @@ function getDefaultWindow() {
   const series = state.seriesList[state.activeSeries];
   if (state.mpr) {
     return state.mprDefaultWindow ?? state.mpr?.getWindow() ?? { width: 400, level: 40 };
+  }
+  if (state.mip) {
+    return state.mipDefaultWindow ?? state.mip?.getWindow() ?? { width: 400, level: 40 };
   }
   return series?._defaultWindow ?? viewer.getWindow();
 }
@@ -983,6 +1007,9 @@ function toggleInvertAction() {
   if (state.mpr) {
     state.inverted = !state.mpr.getInvert();
     state.mpr.setInvert(state.inverted);
+  } else if (state.mip) {
+    state.inverted = !state.mip.getInvert();
+    state.mip.setInvert(state.inverted);
   } else {
     state.inverted = viewer.toggleInvert();
   }
@@ -990,7 +1017,7 @@ function toggleInvertAction() {
 }
 
 function rotateAction() {
-  if (state.mpr) {
+  if (state.mpr || state.mip) {
     showToast(t('toast.rotateMpr'));
     return;
   }
@@ -998,7 +1025,7 @@ function rotateAction() {
 }
 
 function flipAction() {
-  if (state.mpr) {
+  if (state.mpr || state.mip) {
     showToast(t('toast.flipMpr'));
     return;
   }
@@ -1042,7 +1069,7 @@ function stopCine() {
 }
 
 function cycleCine() {
-  if (state.mpr) {
+  if (state.mpr || state.mip) {
     showToast(t('toast.cineMpr'));
     return;
   }
@@ -1158,6 +1185,9 @@ function enterMpr() {
   }
   stopCine();
   hideProbe();
+  if (state.mip) {
+    teardownMip();
+  }
   if (state.measureMode) {
     selectMode(Mode.SCROLL);
   }
@@ -1209,6 +1239,589 @@ function enterMpr() {
     });
 }
 
+/* ---------- 3D MIP view ---------- */
+
+function updateMipOverlays() {
+  if (!state.mip) {
+    return;
+  }
+  const win = state.mip.getWindow();
+  els.counter.textContent = '3D';
+  els.windowInfo.textContent = `W ${Math.round(win.width)}  L ${Math.round(win.level)}`;
+  els.zoomInfo.textContent = '3D';
+}
+
+function teardownMip() {
+  state.mipToken++;
+  if (!state.mip) {
+    document.body.classList.remove('mip-mode');
+    els.mipView.hidden = true;
+    els.mipBtn.classList.remove('active');
+    els.mipBtn.setAttribute('aria-pressed', 'false');
+    return undefined;
+  }
+  const mip = state.mip;
+  state.mip = null;
+  const snapshot = { win: mip.getWindow(), invert: mip.getInvert() };
+  mip.destroy();
+  els.mipView.hidden = true;
+  document.body.classList.remove('mip-mode');
+  els.mipBtn.classList.remove('active');
+  els.mipBtn.setAttribute('aria-pressed', 'false');
+  state.gestures?.setEnabled(true);
+  return snapshot;
+}
+
+function exitMip(sync = true) {
+  const snapshot = teardownMip();
+  if (sync && snapshot && state.activeSeries >= 0) {
+    viewer.setWindow(snapshot.win.width, snapshot.win.level);
+    viewer.setInvert(snapshot.invert);
+    state.inverted = snapshot.invert;
+    syncInvertButton();
+  }
+  hideBusy();
+  renderOverlay();
+}
+
+function enterMip() {
+  const series = state.seriesList[state.activeSeries];
+  if (!series) {
+    showToast(t('toast.noStudy'));
+    return;
+  }
+  if (!canBuildVolume(series)) {
+    showToast(t('toast.mprNeeds'));
+    return;
+  }
+  stopCine();
+  hideProbe();
+  if (state.mpr) {
+    teardownMpr();
+  }
+  if (state.measureMode) {
+    selectMode(Mode.SCROLL);
+  }
+  const token = ++state.mipToken;
+  showBusy(t('busy.mip', { pct: 0 }));
+  state.inverted = viewer.getInvert();
+  const initialWindow = viewer.getWindow();
+
+  loadVolume(series, {
+    isCancelled: () => token !== state.mipToken,
+    onProgress: (done, total) => {
+      if (token === state.mipToken) {
+        setBusyText(t('busy.mip', { pct: Math.round((done / total) * 100) }));
+      }
+    },
+  })
+    .then((volume) => {
+      if (token !== state.mipToken) {
+        return;
+      }
+      state.mipDefaultWindow = series._defaultWindow ? { ...series._defaultWindow } : { ...initialWindow };
+      els.mipView.hidden = false;
+      document.body.classList.add('mip-mode');
+      els.mipBtn.classList.add('active');
+      els.mipBtn.setAttribute('aria-pressed', 'true');
+      state.mip = createMipView({
+        root: els.mipView,
+        volume,
+        window: initialWindow,
+        invert: state.inverted,
+        getMode: () => state.mode,
+        onWindowChange: () => updateMipOverlays(),
+      });
+      state.gestures?.setEnabled(false);
+      hideBusy();
+      updateMipOverlays();
+    })
+    .catch((error) => {
+      if (token !== state.mipToken) {
+        return;
+      }
+      hideBusy();
+      if (String(error?.message) !== 'cancelled') {
+        console.error(error);
+        showToast(t('toast.mipFailed'));
+      }
+    });
+}
+
+/* ---------- Export (PNG image + measurements JSON) ---------- */
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function ellipsizeText(ctx, text, maxWidth) {
+  if (ctx.measureText(text).width <= maxWidth) {
+    return text;
+  }
+  let cut = text;
+  while (cut.length > 4 && ctx.measureText(cut + '…').width > maxWidth) {
+    cut = cut.slice(0, -1);
+  }
+  return cut + '…';
+}
+
+function composeExportCanvas(base) {
+  const footerH = 56;
+  const minWidth = 560;
+  const width = Math.max(base.width, minWidth);
+  const height = base.height + footerH;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(base, Math.round((width - base.width) / 2), 0);
+
+  ctx.fillStyle = '#0b1118';
+  ctx.fillRect(0, base.height, width, footerH);
+  ctx.fillStyle = '#2dd4bf';
+  ctx.fillRect(0, base.height, width, 2);
+
+  const series = state.seriesList[state.activeSeries];
+  const win = state.mpr
+    ? state.mpr.getWindow()
+    : state.mip
+      ? state.mip.getWindow()
+      : viewer.getWindow();
+  const sliceInfo = state.mpr
+    ? `MPR · Z ${state.mpr.getCrosshair().z + 1}/${state.mpr.getVolumeInfo().slices}`
+    : state.mip
+      ? '3D MIP'
+      : `${viewer.getState().index + 1}/${viewer.getState().total}`;
+  const line1 = [series?.patientName, formatDate(series?.studyDate), series?.patientId && `ID ${series.patientId}`]
+    .filter(Boolean)
+    .join(' · ');
+  const line2 = [
+    series?.modality,
+    series?.description,
+    sliceInfo,
+    `W ${Math.round(win.width)} L ${Math.round(win.level)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#e6edf5';
+  ctx.font = '600 15px system-ui, sans-serif';
+  ctx.fillText(ellipsizeText(ctx, line1, width - 24), 12, base.height + 18);
+  ctx.fillStyle = '#8ea0b5';
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillText(ellipsizeText(ctx, line2, width - 24), 12, base.height + 39);
+  return canvas;
+}
+
+function mprExportCanvas() {
+  const cells = [...els.mprView.querySelectorAll('.mpr-cell')]
+    .map((cell) => ({
+      canvas: cell.querySelector('canvas'),
+      label: cell.querySelector('.mpr-label')?.textContent || '',
+    }))
+    .filter((item) => item.canvas && item.canvas.width > 0);
+  if (!cells.length) {
+    return null;
+  }
+  const gap = 4;
+  const width = cells.reduce((sum, item) => sum + item.canvas.width, 0) + gap * (cells.length - 1);
+  const height = Math.max(...cells.map((item) => item.canvas.height));
+  const out = document.createElement('canvas');
+  out.width = width;
+  out.height = height;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, width, height);
+  const fontSize = Math.max(16, Math.round(height * 0.028));
+  let x = 0;
+  for (const item of cells) {
+    ctx.drawImage(item.canvas, x, Math.round((height - item.canvas.height) / 2));
+    if (item.label) {
+      ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+      ctx.fillStyle = '#2dd4bf';
+      ctx.textBaseline = 'top';
+      ctx.fillText(item.label, x + 10, 8);
+    }
+    x += item.canvas.width + gap;
+  }
+  return out;
+}
+
+function exportImagePng() {
+  let base = null;
+  let prefix = 'dicom';
+  if (state.mpr) {
+    base = mprExportCanvas();
+    prefix = 'dicom_mpr';
+  } else if (state.mip) {
+    base = state.mip.getCanvas();
+    prefix = 'dicom_3d';
+  } else {
+    base = viewer.renderCurrentSliceCanvas();
+  }
+  if (!base) {
+    showToast(t('export.error'));
+    return;
+  }
+  const composed = composeExportCanvas(base);
+  const series = state.seriesList[state.activeSeries];
+  const stamp = (series?.studyDate || '').replace(/[^\d]/g, '') || 'export';
+  const viewTag = state.mpr
+    ? `z${state.mpr.getCrosshair().z + 1}`
+    : state.mip
+      ? '3d'
+      : `s${viewer.getState().index + 1}`;
+  composed.toBlob((blob) => {
+    if (!blob) {
+      showToast(t('export.error'));
+      return;
+    }
+    downloadBlob(blob, `${prefix}_${stamp}_${viewTag}.png`);
+  }, 'image/png');
+}
+
+function collectMeasurements() {
+  if (state.mpr) {
+    return state.mpr.getMeasurements().map((m) => ({ ...m, view: 'MPR' }));
+  }
+  return state.measurements.map((m) => ({
+    type: m.type,
+    view: 'stack',
+    imageId: m.imageId,
+    text: m.text,
+    points: m.points,
+  }));
+}
+
+function exportMeasurementsJson() {
+  const measurements = collectMeasurements();
+  if (!measurements.length) {
+    showToast(t('export.noMeasurements'));
+    return;
+  }
+  const series = state.seriesList[state.activeSeries];
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    patient: series?.patientName || '',
+    patientId: series?.patientId || '',
+    studyDate: series?.studyDate || '',
+    series: { modality: series?.modality || '', description: series?.description || '' },
+    view: state.mpr ? 'MPR' : state.mip ? '3D MIP' : 'stack',
+    measurements: measurements.map((m) => ({
+      type: m.type,
+      value: m.text,
+      plane: m.plane,
+      slice: m.slice,
+      imageId: m.imageId,
+      sliceIndex: m.imageId ? (series?.imageIds?.indexOf(m.imageId) ?? null) : null,
+      points: m.points,
+    })),
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const stamp = (series?.studyDate || '').replace(/[^\d]/g, '') || 'export';
+  downloadBlob(blob, `dicom_measurements_${stamp}.json`);
+}
+
+function openExportSheet() {
+  if (state.activeSeries < 0) {
+    showToast(t('toast.noStudy'));
+    return;
+  }
+  openSheet(t('export.sheet'), (body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+
+    const png = document.createElement('button');
+    png.type = 'button';
+    png.id = 'export-png-btn';
+    png.className = 'primary-btn';
+    png.textContent = t('export.png');
+    png.addEventListener('click', () => {
+      closeSheet();
+      try {
+        exportImagePng();
+      } catch (error) {
+        console.error(error);
+        showToast(t('export.error'));
+      }
+    });
+
+    const json = document.createElement('button');
+    json.type = 'button';
+    json.id = 'export-json-btn';
+    json.className = 'ghost-btn';
+    json.textContent = t('export.json');
+    json.addEventListener('click', () => {
+      closeSheet();
+      try {
+        exportMeasurementsJson();
+      } catch (error) {
+        console.error(error);
+        showToast(t('export.error'));
+      }
+    });
+
+    const hint = document.createElement('p');
+    hint.className = 'open-hint';
+    hint.textContent = t('export.hint');
+    wrap.append(png, json, hint);
+    body.append(wrap);
+  });
+}
+
+/* ---------- PACS / DICOMweb (QIDO-RS + WADO-RS) ---------- */
+
+const PACS_STORAGE_KEY = 'dicomViewerPacsUrl';
+
+function dicomJsonFirst(item, tag) {
+  const value = item?.[tag]?.Value;
+  if (!Array.isArray(value) || !value.length) {
+    return undefined;
+  }
+  const first = value[0];
+  if (first && typeof first === 'object') {
+    return 'Alphabetic' in first ? first.Alphabetic : undefined;
+  }
+  return first;
+}
+
+function prettyDicomName(raw) {
+  const text = String(raw ?? '');
+  return text.split('^').filter(Boolean).join(' ') || text;
+}
+
+async function fetchDicomJson(url) {
+  const response = await fetch(url, {
+    headers: { Accept: 'application/dicom+json, application/json' },
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+function openPacsSheet() {
+  openSheet(t('pacs.sheet'), (body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+
+    const input = document.createElement('input');
+    input.id = 'pacs-url';
+    input.type = 'url';
+    input.placeholder = 'https://server/dicomweb';
+    input.autocomplete = 'off';
+    try {
+      input.value = localStorage.getItem(PACS_STORAGE_KEY) || '';
+    } catch {
+      // storage unavailable
+    }
+
+    const connect = document.createElement('button');
+    connect.type = 'button';
+    connect.id = 'pacs-connect-btn';
+    connect.className = 'primary-btn';
+    connect.textContent = t('pacs.connect');
+
+    const hint = document.createElement('p');
+    hint.className = 'open-hint';
+    hint.textContent = t('pacs.hint');
+
+    const status = document.createElement('p');
+    status.className = 'pacs-status';
+
+    const list = document.createElement('div');
+    list.className = 'pacs-list';
+
+    wrap.append(input, connect, hint, status, list);
+    body.append(wrap);
+
+    connect.addEventListener('click', async () => {
+      const base = input.value.trim().replace(/\/+$/, '');
+      if (!base) {
+        input.focus();
+        return;
+      }
+      try {
+        localStorage.setItem(PACS_STORAGE_KEY, base);
+      } catch {
+        // ignore
+      }
+      status.textContent = t('pacs.loadingStudies');
+      list.replaceChildren();
+      connect.disabled = true;
+      try {
+        const studies = await fetchDicomJson(`${base}/studies?limit=100`);
+        status.textContent = '';
+        renderPacsStudies(list, base, Array.isArray(studies) ? studies : []);
+      } catch (error) {
+        console.warn(error);
+        status.textContent = t('pacs.error');
+      } finally {
+        connect.disabled = false;
+      }
+    });
+
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        connect.click();
+      }
+    });
+  });
+}
+
+function renderPacsStudies(list, base, studies) {
+  list.replaceChildren();
+  if (!studies.length) {
+    const empty = document.createElement('p');
+    empty.className = 'pacs-status';
+    empty.textContent = t('pacs.noStudies');
+    list.append(empty);
+    return;
+  }
+  for (const study of studies) {
+    const uid = dicomJsonFirst(study, '0020000D');
+    if (!uid) {
+      continue;
+    }
+    const date = formatDate(String(dicomJsonFirst(study, '00080020') || ''));
+    const patient = prettyDicomName(dicomJsonFirst(study, '00100010'));
+    const description = String(dicomJsonFirst(study, '00081030') || '');
+    const modalities = Array.isArray(study?.['00080061']?.Value) ? study['00080061'].Value.join('/') : '';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'pacs-item';
+    button.textContent = [date, modalities, patient, description].filter(Boolean).join(' · ') || uid;
+    button.addEventListener('click', () => loadPacsSeries(list, base, study, uid));
+    list.append(button);
+  }
+}
+
+async function loadPacsSeries(list, base, study, studyUID) {
+  list.replaceChildren();
+  const loading = document.createElement('p');
+  loading.className = 'pacs-status';
+  loading.textContent = t('pacs.loadingStudies');
+  list.append(loading);
+
+  try {
+    const seriesList = await fetchDicomJson(`${base}/studies/${encodeURIComponent(studyUID)}/series`);
+    list.replaceChildren();
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'ghost-btn';
+    back.textContent = t('pacs.back');
+    back.addEventListener('click', () => document.getElementById('pacs-connect-btn')?.click());
+    list.append(back);
+
+    if (!Array.isArray(seriesList) || !seriesList.length) {
+      const empty = document.createElement('p');
+      empty.className = 'pacs-status';
+      empty.textContent = t('pacs.seriesEmpty');
+      list.append(empty);
+      return;
+    }
+
+    for (const item of seriesList) {
+      const uid = dicomJsonFirst(item, '0020000E');
+      if (!uid) {
+        continue;
+      }
+      const modality = String(dicomJsonFirst(item, '00080060') || '');
+      const description = String(dicomJsonFirst(item, '0008103E') || '');
+      const count = dicomJsonFirst(item, '00201209') ?? '';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pacs-item';
+      button.textContent = [modality, description, count ? `(${count})` : ''].filter(Boolean).join(' ') || uid;
+      button.addEventListener('click', () => openRemoteSeries(base, study, item, studyUID, uid));
+      list.append(button);
+    }
+  } catch (error) {
+    console.warn(error);
+    list.replaceChildren();
+    const err = document.createElement('p');
+    err.className = 'pacs-status';
+    err.textContent = t('pacs.error');
+    list.append(err);
+  }
+}
+
+async function openRemoteSeries(base, studyMeta, seriesMeta, studyUID, seriesUID) {
+  closeSheet();
+  showBusy(t('pacs.loading'));
+  try {
+    const metadata = await fetchDicomJson(
+      `${base}/studies/${encodeURIComponent(studyUID)}/series/${encodeURIComponent(seriesUID)}/metadata`,
+    );
+    if (!Array.isArray(metadata) || !metadata.length) {
+      throw new Error('empty metadata');
+    }
+    const instances = metadata
+      .map((meta) => ({
+        sop: dicomJsonFirst(meta, '00080018'),
+        number: Number(dicomJsonFirst(meta, '00200013') ?? 0),
+        frames: Math.max(1, Number(dicomJsonFirst(meta, '00280008') ?? 1) || 1),
+        meta,
+      }))
+      .filter((inst) => inst.sop)
+      .sort((a, b) => a.number - b.number);
+    const imageIds = [];
+    for (const inst of instances) {
+      const url = `${base}/studies/${encodeURIComponent(studyUID)}/series/${encodeURIComponent(seriesUID)}/instances/${encodeURIComponent(inst.sop)}`;
+      for (let frame = 1; frame <= inst.frames; frame++) {
+        const imageId = `wadors:${url}/frames/${frame}`;
+        imageIds.push(imageId);
+        if (frame === 1) {
+          wadors.metaDataManager.add(imageId, inst.meta);
+        }
+      }
+    }
+    if (!imageIds.length) {
+      throw new Error('no instances');
+    }
+    const first = instances[0]?.meta || {};
+    const series = {
+      key: `remote|${seriesUID}`,
+      studyUID,
+      seriesUID,
+      modality: String(dicomJsonFirst(seriesMeta, '00080060') || dicomJsonFirst(first, '00080060') || ''),
+      description: String(dicomJsonFirst(seriesMeta, '0008103E') || dicomJsonFirst(first, '0008103E') || ''),
+      seriesNumber: Number(dicomJsonFirst(seriesMeta, '00200011') ?? 0),
+      studyDescription: String(dicomJsonFirst(studyMeta, '00081030') || dicomJsonFirst(first, '00081030') || ''),
+      studyDate: String(dicomJsonFirst(studyMeta, '00080020') || dicomJsonFirst(first, '00080020') || ''),
+      patientName: prettyDicomName(dicomJsonFirst(studyMeta, '00100010') || dicomJsonFirst(first, '00100010') || ''),
+      patientId: String(dicomJsonFirst(studyMeta, '00100020') || dicomJsonFirst(first, '00100020') || ''),
+      instances: [],
+      imageIds,
+      imageCount: imageIds.length,
+      remote: true,
+    };
+    state.activeSeries = -1;
+    resetInteraction();
+    viewer.purgeStudy();
+    state.seriesList = [series];
+    buildSeriesPanel();
+    setBusyText(t('busy.loading'));
+    await selectSeries(0);
+  } catch (error) {
+    console.warn(error);
+    showToast(t('pacs.error'));
+  } finally {
+    hideBusy();
+  }
+}
+
 /* ---------- Series loading ---------- */
 
 async function selectSeries(index, token = state.loadToken) {
@@ -1250,6 +1863,7 @@ async function selectSeries(index, token = state.loadToken) {
 function resetInteraction() {
   stopCine();
   teardownMpr();
+  teardownMip();
   state.measureMode = null;
   state.measurements = [];
   state.pendingMeasure = { imageId: '', points: [] };
@@ -1328,6 +1942,9 @@ async function switchSeries(index) {
   if (state.mpr || document.body.classList.contains('mpr-mode')) {
     teardownMpr();
   }
+  if (state.mip || document.body.classList.contains('mip-mode')) {
+    teardownMip();
+  }
   const token = ++state.loadToken;
   showBusy(t('busy.loading'));
   try {
@@ -1398,11 +2015,21 @@ function openOpenMenu() {
       els.folderInput.click();
     });
 
+    const pacs = document.createElement('button');
+    pacs.type = 'button';
+    pacs.id = 'open-pacs-btn';
+    pacs.className = 'ghost-btn';
+    pacs.textContent = t('open.pacs');
+    pacs.addEventListener('click', () => {
+      closeSheet();
+      openPacsSheet();
+    });
+
     const hint = document.createElement('p');
     hint.className = 'open-hint';
     hint.textContent = t('open.hint');
 
-    wrap.append(files, folder, hint);
+    wrap.append(files, folder, pacs, hint);
     body.append(wrap);
   });
 }
@@ -1418,7 +2045,7 @@ function syncModeButtons() {
 }
 
 function selectMode(mode) {
-  if (MEASURE_MODES.includes(mode) && state.mpr) {
+  if (MEASURE_MODES.includes(mode) && state.mip) {
     showToast(t('toast.measureMpr'));
     return;
   }
@@ -1452,10 +2079,16 @@ function bindUi() {
   els.openBtn.addEventListener('click', openOpenMenu);
   els.emptyOpenBtn.addEventListener('click', openFiles);
   els.emptyFolderBtn.addEventListener('click', openFolder);
+  els.emptyPacsBtn.addEventListener('click', openPacsSheet);
   els.resetBtn.addEventListener('click', () => {
     if (state.mpr) {
       const def = getDefaultWindow();
       state.mpr.setWindow(def.width, def.level);
+      return;
+    }
+    if (state.mip) {
+      const def = getDefaultWindow();
+      state.mip.setWindow(def.width, def.level);
       return;
     }
     viewer.resetView();
@@ -1484,6 +2117,14 @@ function bindUi() {
       enterMpr();
     }
   });
+  els.mipBtn.addEventListener('click', () => {
+    if (state.mip) {
+      exitMip(true);
+    } else {
+      enterMip();
+    }
+  });
+  els.exportBtn.addEventListener('click', openExportSheet);
   els.cineBtn.addEventListener('click', cycleCine);
   els.presetsBtn.addEventListener('click', openPresetsSheet);
   els.invertBtn.addEventListener('click', toggleInvertAction);

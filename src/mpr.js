@@ -162,6 +162,8 @@ export function createMprView({
     y: Math.floor(volume.rows / 2),
     z: Math.floor(volume.slices / 2),
   };
+  const measurements = [];
+  const pending = { mode: null, plane: null, slice: -1, points: [] };
 
   const planeNormals = {
     axial: volume.normal,
@@ -319,6 +321,8 @@ export function createMprView({
       ctx.stroke();
     }
 
+    drawMeasurementsOnPlane(ctx, plane, layouts[plane], cssW, cssH);
+
     const counts = {
       axial: [crosshair.z + 1, volume.slices],
       coronal: [crosshair.y + 1, volume.rows],
@@ -326,6 +330,138 @@ export function createMprView({
     };
     const oblique = labels[plane].oblique ? ` ${getObliqueLabel?.() ?? 'oblique'}` : '';
     label.textContent = `${labels[plane].short}${oblique} · ${counts[plane][0]}/${counts[plane][1]}`;
+  }
+
+  function planeSlice(plane) {
+    if (plane === 'axial') {
+      return crosshair.z;
+    }
+    if (plane === 'coronal') {
+      return crosshair.y;
+    }
+    return crosshair.x;
+  }
+
+  function planeGridSpacing(plane) {
+    if (plane === 'axial') {
+      return [volume.spacingX, volume.spacingY];
+    }
+    if (plane === 'coronal') {
+      return [volume.spacingX, volume.spacingZ];
+    }
+    return [volume.spacingY, volume.spacingZ];
+  }
+
+  function gridPointToCanvas(layout, point) {
+    return [
+      layout.ox + (point.x / layout.gridW) * layout.drawW,
+      layout.oy + (point.y / layout.gridH) * layout.drawH,
+    ];
+  }
+
+  function measureValue(type, points, spacing) {
+    if (type === 'distance') {
+      const dx = (points[0].x - points[1].x) * spacing[0];
+      const dy = (points[0].y - points[1].y) * spacing[1];
+      return `${Math.hypot(dx, dy).toFixed(1)} mm`;
+    }
+    const [vx, vy] = spacing;
+    const a = [(points[0].x - points[1].x) * vx, (points[0].y - points[1].y) * vy];
+    const b = [(points[2].x - points[1].x) * vx, (points[2].y - points[1].y) * vy];
+    const dot = a[0] * b[0] + a[1] * b[1];
+    const na = Math.hypot(a[0], a[1]);
+    const nb = Math.hypot(b[0], b[1]);
+    const cos = na && nb ? Math.min(1, Math.max(-1, dot / (na * nb))) : 0;
+    return `${Math.round((Math.acos(cos) * 180) / Math.PI)}°`;
+  }
+
+  function strokeLine(ctx, a, b, dashed) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.strokeStyle = ACCENT;
+    ctx.lineWidth = 2;
+    if (dashed) {
+      ctx.setLineDash([5, 4]);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function strokeDot(ctx, point, hollow) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(point[0], point[1], 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = hollow ? 'rgba(11,17,24,0.9)' : ACCENT;
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = hollow ? ACCENT : '#000';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function strokeLabel(ctx, x, y, text, maxW) {
+    const width = Math.max(44, text.length * 6.8 + 12);
+    const lx = Math.min(Math.max(4, x - width / 2), Math.max(4, maxW - width - 4));
+    const ly = Math.max(4, y - 26);
+    ctx.save();
+    ctx.fillStyle = 'rgba(11,17,24,0.88)';
+    ctx.strokeStyle = 'rgba(45,212,191,0.6)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(lx, ly, width, 19, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e6edf5';
+    ctx.font = '600 11.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, lx + width / 2, ly + 10);
+    ctx.restore();
+  }
+
+  // Draw measurements (and pending points) that belong to this plane and slice.
+  function drawMeasurementsOnPlane(ctx, plane, layout, cssW, cssH) {
+    if (!layout) {
+      return;
+    }
+    const slice = planeSlice(plane);
+    for (const item of measurements) {
+      if (item.plane !== plane || item.slice !== slice) {
+        continue;
+      }
+      const pts = item.points.map((p) => gridPointToCanvas(layout, p));
+      if (item.type === 'distance') {
+        strokeLine(ctx, pts[0], pts[1], false);
+        strokeDot(ctx, pts[0], false);
+        strokeDot(ctx, pts[1], false);
+        strokeLabel(ctx, (pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2, item.text, cssW);
+      } else {
+        strokeLine(ctx, pts[1], pts[0], false);
+        strokeLine(ctx, pts[1], pts[2], false);
+        for (const p of pts) {
+          strokeDot(ctx, p, false);
+        }
+        strokeLabel(ctx, pts[1][0], pts[1][1] - 8, item.text, cssW);
+      }
+    }
+
+    const mode = getMode?.();
+    if ((mode === 'distance' || mode === 'angle') && pending.plane === plane && pending.slice === slice) {
+      const pts = pending.points.map((p) => gridPointToCanvas(layout, p));
+      for (let i = 1; i < pts.length; i++) {
+        strokeLine(ctx, pts[i - 1], pts[i], true);
+      }
+      for (const p of pts) {
+        strokeDot(ctx, p, true);
+      }
+    }
+    void cssH;
   }
 
   function redraw(dirty) {
@@ -362,6 +498,20 @@ export function createMprView({
     };
   }
 
+  function clientToGridContinuous(plane, clientX, clientY) {
+    const layout = layouts[plane];
+    if (!layout) {
+      return null;
+    }
+    const rect = cells[plane].cell.getBoundingClientRect();
+    const gx = ((clientX - rect.left - layout.ox) / layout.drawW) * layout.gridW;
+    const gy = ((clientY - rect.top - layout.oy) / layout.drawH) * layout.gridH;
+    if (gx < 0 || gy < 0 || gx > layout.gridW || gy > layout.gridH) {
+      return null;
+    }
+    return { x: gx, y: gy };
+  }
+
   function moveCrosshair(plane, gx, gy) {
     const before = { ...crosshair };
     if (plane === 'axial') {
@@ -393,6 +543,37 @@ export function createMprView({
     const cell = event.currentTarget;
     const plane = cell.dataset.plane;
     event.preventDefault();
+
+    const mode = getMode?.();
+    if (mode === 'distance' || mode === 'angle') {
+      const point = clientToGridContinuous(plane, event.clientX, event.clientY);
+      if (!point) {
+        return;
+      }
+      const slice = planeSlice(plane);
+      if (pending.mode !== mode || pending.plane !== plane || pending.slice !== slice) {
+        pending.mode = mode;
+        pending.plane = plane;
+        pending.slice = slice;
+        pending.points = [];
+      }
+      pending.points.push(point);
+      const needed = mode === 'distance' ? 2 : 3;
+      if (pending.points.length >= needed) {
+        const points = pending.points;
+        measurements.push({
+          type: mode,
+          plane,
+          slice,
+          points,
+          text: measureValue(mode, points, planeGridSpacing(plane)),
+        });
+        pending.points = [];
+      }
+      drawPlane(plane, false);
+      return;
+    }
+
     drag.pointerId = event.pointerId;
     drag.plane = plane;
     drag.startX = event.clientX;
@@ -495,6 +676,19 @@ export function createMprView({
     getCrosshair: () => ({ ...crosshair }),
     getVolumeInfo: () => ({ slices: volume.slices, rows: volume.rows, cols: volume.cols }),
     refreshLabels: () => redraw({}),
+    clearMeasurements() {
+      measurements.length = 0;
+      pending.points = [];
+      redraw({});
+    },
+    getMeasurements: () =>
+      measurements.map((item) => ({
+        type: item.type,
+        plane: item.plane,
+        slice: item.slice,
+        text: item.text,
+        points: item.points.map((p) => ({ x: p.x, y: p.y })),
+      })),
     destroy() {
       observer.disconnect();
       for (const [target, type, fn, options] of listeners) {

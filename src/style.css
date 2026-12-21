@@ -571,6 +571,52 @@ body:not(.has-study) .slice-slider {
   line-height: 1.4;
 }
 
+/* PACS / DICOMweb sheet */
+#pacs-url {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--chrome-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+#pacs-url:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.pacs-status {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.pacs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pacs-item {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--chrome-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pacs-item:active {
+  background: #1c2938;
+}
+
 #glossary-search {
   width: 100%;
   height: 42px;
@@ -953,6 +999,58 @@ body.mpr-mode #overlay-bl {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     grid-template-rows: 1fr;
   }
+}
+
+/* ---------- 3D MIP view ---------- */
+
+#mip-view {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: var(--series-strip-h);
+  left: var(--panel-w);
+  z-index: 1;
+  background: #000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+#mip-view[hidden] {
+  display: none;
+}
+
+#mip-view canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mip-label {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 2px #000, 0 0 5px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+body.mip-mode #viewport,
+body.mip-mode .measure-layer,
+body.mip-mode .slice-slider {
+  visibility: hidden;
+}
+
+body.mip-mode #overlay-tl {
+  display: none;
+}
+
+body.mip-mode #overlay-bl {
+  left: 10px;
 }
 
 /* ---------- Focus mode (full-screen image) ---------- */

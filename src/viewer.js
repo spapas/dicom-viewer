@@ -305,6 +305,61 @@ export function setSlice(index) {
   viewport.setImageIdIndex(target).catch(() => {});
 }
 
+// Render the current slice with its window/level, invert and 90° rotation/flip into a plain canvas.
+export function renderCurrentSliceCanvas() {
+  const imageData = viewport?.getImageData?.();
+  const scalar = imageData?.scalarData;
+  if (!scalar) {
+    return null;
+  }
+  const [cols, rows] = imageData.dimensions;
+  const preScaled = imageData.preScale?.scaled === true;
+  let slope = 1;
+  let intercept = 0;
+  if (!preScaled) {
+    const image = viewport.getCornerstoneImage?.();
+    slope = image?.slope ?? 1;
+    intercept = image?.intercept ?? 0;
+  }
+  const { width, level } = getWindow();
+  const invert = getInvert();
+
+  const source = document.createElement('canvas');
+  source.width = cols;
+  source.height = rows;
+  const sctx = source.getContext('2d');
+  const frame = sctx.createImageData(cols, rows);
+  const out = frame.data;
+  const low = level - Math.max(MIN_WINDOW_WIDTH, width) / 2;
+  const gain = 255 / Math.max(MIN_WINDOW_WIDTH, width);
+
+  for (let i = 0, o = 0; i < cols * rows; i++, o += 4) {
+    let v = Math.round((scalar[i] * slope + intercept - low) * gain);
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    v = invert ? 255 - v : v;
+    out[o] = out[o + 1] = out[o + 2] = v;
+    out[o + 3] = 255;
+  }
+  sctx.putImageData(frame, 0, 0);
+
+  const presentation = viewport.getViewPresentation();
+  const angle = (((presentation.rotation ?? 0) % 360) + 360) % 360;
+  if (angle === 0 && !presentation.flipHorizontal && !presentation.flipVertical) {
+    return source;
+  }
+
+  const swap = angle === 90 || angle === 270;
+  const result = document.createElement('canvas');
+  result.width = swap ? rows : cols;
+  result.height = swap ? cols : rows;
+  const ctx = result.getContext('2d');
+  ctx.translate(result.width / 2, result.height / 2);
+  ctx.rotate((angle * Math.PI) / 180);
+  ctx.scale(presentation.flipHorizontal ? -1 : 1, presentation.flipVertical ? -1 : 1);
+  ctx.drawImage(source, -cols / 2, -rows / 2);
+  return result;
+}
+
 export function getState() {
   if (!viewport) {
     return { index: 0, total: 0, zoom: 1, ...getWindow() };

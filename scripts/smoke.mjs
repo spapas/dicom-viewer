@@ -514,6 +514,40 @@ try {
     const angleText = await page.locator('#measure-layer text').nth(1).textContent();
     assert(/^\d+°$/.test(angleText), `angle measurement shows degrees (${angleText})`);
     await page.screenshot({ path: join(SHOT_DIR, 'shot-measurements.png') });
+
+    // --- Export measurements JSON + image PNG (stack view) ---
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-json-btn').click(),
+    ]);
+    const jsonPath = await jsonDownload.path();
+    const exported = JSON.parse(await readFile(jsonPath, 'utf8'));
+    console.log('exported json:', jsonDownload.suggestedFilename(), exported.view, exported.measurements.length);
+    assert(
+      exported.view === 'stack' &&
+        exported.measurements.length === 2 &&
+        exported.measurements[0].type === 'distance' &&
+        /mm$/.test(exported.measurements[0].value) &&
+        exported.measurements[1].type === 'angle' &&
+        /°$/.test(exported.measurements[1].value),
+      'export JSON contains stack measurements',
+    );
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [pngDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-png-btn').click(),
+    ]);
+    const pngPath = await pngDownload.path();
+    const pngBytes = await readFile(pngPath);
+    console.log('exported png:', pngDownload.suggestedFilename(), pngBytes.length, 'bytes');
+    assert(
+      /\.png$/.test(pngDownload.suggestedFilename()) && pngBytes.length > 2000 && pngBytes[1] === 0x50,
+      'export PNG downloads a valid image',
+    );
+
     await page.locator('#clear-measure-btn').click();
     assert((await page.locator('#measure-layer text').count()) === 0, 'clear measurements removes overlays');
 
@@ -606,11 +640,81 @@ try {
     await page.waitForTimeout(300);
     assert((await page.locator('#overlay-bl').textContent()) !== wlBeforeMpr, 'MPR window drag changes W/L');
 
+    // --- Measurements inside MPR ---
+    await page.locator('.mode-btn[data-mode="distance"]').click();
+    await page.mouse.click(axBox.x + axBox.width * 0.35, axBox.y + axBox.height * 0.42);
+    await page.mouse.click(axBox.x + axBox.width * 0.65, axBox.y + axBox.height * 0.58);
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: join(SHOT_DIR, 'shot-mpr-measure.png') });
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [mprJsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-json-btn').click(),
+    ]);
+    const mprJson = JSON.parse(await readFile(await mprJsonDownload.path(), 'utf8'));
+    console.log('MPR export json:', mprJsonDownload.suggestedFilename(), mprJson.view, JSON.stringify(mprJson.measurements[0]?.value));
+    assert(
+      mprJson.view === 'MPR' &&
+        mprJson.measurements.length === 1 &&
+        mprJson.measurements[0].plane === 'axial' &&
+        /mm$/.test(mprJson.measurements[0].value),
+      'distance measurement works inside MPR and exports',
+    );
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [mprPngDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-png-btn').click(),
+    ]);
+    const mprPng = await readFile(await mprPngDownload.path());
+    assert(
+      /^dicom_mpr_.*\.png$/.test(mprPngDownload.suggestedFilename()) && mprPng.length > 3000,
+      'MPR PNG export downloads a composite image',
+    );
+    await page.locator('.mode-btn[data-mode="scroll"]').click();
+
     await page.locator('#mpr-btn').click();
     await page.waitForFunction(() => !document.body.classList.contains('mpr-mode'), null, { timeout: 10000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();
     await page.waitForTimeout(400);
     assert(await page.locator('#slice-slider').isVisible(), 'slice slider returns after MPR exit');
+
+    // --- 3D MIP view ---
+    await page.locator('#mip-btn').click();
+    await page.waitForFunction(
+      () => document.body.classList.contains('mip-mode') && document.getElementById('busy').hidden,
+      null,
+      { timeout: 60000 },
+    );
+    await page.waitForTimeout(700);
+    const mipBefore = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    const mipBox = await page.locator('#mip-view').boundingBox();
+    await page.mouse.move(mipBox.x + mipBox.width / 2, mipBox.y + mipBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(mipBox.x + mipBox.width / 2 + 120, mipBox.y + mipBox.height / 2 + 50, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    const mipAfter = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    const mipCounter = await page.locator('#overlay-tr').textContent();
+    const mipWl = await page.locator('#overlay-bl').textContent();
+    console.log('3D MIP:', mipCounter, mipWl, 'changed:', mipBefore !== mipAfter);
+    assert(mipBefore.length > 2000 && mipBefore !== mipAfter, '3D view renders and rotates on drag');
+    assert(mipCounter === '3D' && /W \d+\s+L -?\d+/.test(mipWl), '3D shows 3D + W/L overlays');
+    await page.screenshot({ path: join(SHOT_DIR, 'shot-3d.png') });
+    await page.locator('.mode-btn[data-mode="window"]').click();
+    const wlBefore3d = mipWl;
+    await page.mouse.move(mipBox.x + mipBox.width / 2, mipBox.y + mipBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(mipBox.x + mipBox.width / 2 + 70, mipBox.y + mipBox.height / 2 + 25, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    assert((await page.locator('#overlay-bl').textContent()) !== wlBefore3d, '3D window drag changes W/L');
+    await page.locator('#mip-btn').click();
+    await page.waitForFunction(() => !document.body.classList.contains('mip-mode'), null, { timeout: 10000 });
+    await page.locator('.mode-btn[data-mode="scroll"]').click();
+    await page.waitForTimeout(400);
+    assert(await page.locator('#slice-slider').isVisible(), 'slice slider returns after 3D exit');
 
     await page.screenshot({ path: join(SHOT_DIR, 'shot-series24.png') });
   }
@@ -694,6 +798,20 @@ try {
     );
     console.log('ok - folder picked again from top-left menu after closing');
   }
+
+  // --- PACS / DICOMweb entry point ---
+  await page.locator('#open-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  assert((await page.locator('#open-pacs-btn').count()) === 1, 'open menu offers PACS/DICOMweb');
+  await page.locator('#open-pacs-btn').click();
+  await page.waitForSelector('#pacs-url');
+  assert(
+    (await page.locator('#pacs-connect-btn').count()) === 1 &&
+      (await page.locator('#pacs-url').getAttribute('placeholder')) === 'https://server/dicomweb',
+    'PACS sheet exposes URL input and search button',
+  );
+  await page.locator('#sheet-close').click();
+  await page.waitForSelector('#sheet', { state: 'hidden' });
 
   // --- English UI switch ---
   await page.locator('#lang-btn').click();
