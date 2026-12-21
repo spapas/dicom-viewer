@@ -126,6 +126,7 @@ const els = {
   mipZoomIn: $('mip-zoom-in'),
   mipZoomOut: $('mip-zoom-out'),
   mipResetBtn: $('mip-reset-btn'),
+  mipSpinBtn: $('mip-spin-btn'),
   measureActions: $('measure-actions'),
   measureCount: $('measure-count'),
   measureListBtn: $('measure-list-btn'),
@@ -1368,6 +1369,48 @@ function openPresetsSheet() {
       });
       wrap.append(button);
     }
+
+    // Manual window/level entry.
+    const current = state.mpr
+      ? state.mpr.getWindow()
+      : state.mip
+        ? state.mip.getWindow()
+        : viewer.getWindow();
+    const custom = document.createElement('div');
+    custom.className = 'wl-custom';
+    const makeField = (id, labelKey, value) => {
+      const field = document.createElement('label');
+      field.className = 'wl-field';
+      field.textContent = t(labelKey);
+      const input = document.createElement('input');
+      input.id = id;
+      input.type = 'number';
+      input.step = '10';
+      input.inputMode = 'decimal';
+      input.value = String(Math.round(value));
+      field.append(input);
+      return field;
+    };
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.id = 'wl-apply-btn';
+    applyBtn.className = 'primary-btn';
+    applyBtn.textContent = t('preset.apply');
+    applyBtn.addEventListener('click', () => {
+      const width = parseFloat(widthInput.value);
+      const level = parseFloat(levelInput.value);
+      if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(level)) {
+        return;
+      }
+      applyWindow(width, level);
+      closeSheet();
+    });
+    const widthField = makeField('wl-width-input', 'preset.width', current.width);
+    const levelField = makeField('wl-level-input', 'preset.level', current.level);
+    const widthInput = widthField.querySelector('input');
+    const levelInput = levelField.querySelector('input');
+    custom.append(widthField, levelField, applyBtn);
+    wrap.append(custom);
     body.append(wrap);
   });
 }
@@ -1738,6 +1781,7 @@ function teardownMip() {
   const snapshot = { win: mip.getWindow(), invert: mip.getInvert() };
   mip.destroy();
   els.mipView.hidden = true;
+  els.mipSpinBtn.classList.remove('active');
   document.body.classList.remove('mip-mode');
   els.mipBtn.classList.remove('active');
   els.mipBtn.setAttribute('aria-pressed', 'false');
@@ -1808,6 +1852,9 @@ function enterMip() {
         onStyleChange: (style) => {
           els.mipStyleBtn.textContent = style === 'volume' ? 'Volume' : 'MIP';
           els.mipLabel.textContent = style === 'volume' ? '3D Volume' : '3D MIP';
+        },
+        onSpinChange: (active) => {
+          els.mipSpinBtn.classList.toggle('active', active);
         },
       });
       state.gestures?.setEnabled(false);
@@ -2201,6 +2248,108 @@ function exportMeasurementsJson() {
   downloadBlob(blob, `dicom_measurements_${stamp}.json`);
 }
 
+// Printable summary (patient/series info + annotated image + measurements table).
+async function printReport() {
+  const series = state.seriesList[state.activeSeries];
+  if (!series) {
+    showToast(t('toast.noStudy'));
+    return;
+  }
+  const result = await buildExportPng();
+  const imageUrl = result ? URL.createObjectURL(result.blob) : '';
+  const esc = (value) =>
+    String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const infoPairs = [
+    [t('info.patient'), series.patientName],
+    [t('info.id'), series.patientId],
+    [t('info.date'), formatDate(series.studyDate)],
+    [t('info.study'), series.studyDescription],
+    [t('info.modality'), series.modality],
+    [t('info.series'), series.description],
+    [t('info.images'), series.imageCount],
+    [t('info.matrix'), series.columns && series.rows ? `${series.columns} × ${series.rows}` : ''],
+    [t('info.thickness'), series.sliceThickness ? `${series.sliceThickness} mm` : ''],
+    [t('info.tr'), series.repetitionTime ? `${series.repetitionTime} ms` : ''],
+    [t('info.te'), series.echoTime ? `${series.echoTime} ms` : ''],
+    [t('info.field'), series.fieldStrength ? `${series.fieldStrength} T` : ''],
+    [t('info.kvp'), series.kvp ? `${series.kvp} kV` : ''],
+    [t('info.kernel'), series.kernel],
+    [t('info.scanner'), [series.manufacturer, series.model].filter(Boolean).join(' ')],
+  ].filter(([, value]) => value !== undefined && value !== null && value !== '');
+
+  const rows = [];
+  for (const m of collectMeasurements()) {
+    const slice = m.plane
+      ? `${t(`plane.${m.plane}`)} · ${t('measure.slice', { n: m.slice + 1 })}`
+      : series.imageIds?.indexOf(m.imageId) >= 0
+        ? t('measure.slice', { n: series.imageIds.indexOf(m.imageId) + 1 })
+        : '';
+    rows.push([t(`measure.${m.type}`), m.text, slice]);
+  }
+  if (!state.mpr) {
+    for (const roi of state.rois) {
+      const sliceIndex = series.imageIds?.indexOf(roi.imageId) ?? -1;
+      const unitText = roi.stats.unit ? ` ${roi.stats.unit}` : '';
+      rows.push([
+        t('measure.roi'),
+        `${roi.stats.mean.toFixed(0)}${unitText} ± ${roi.stats.sd.toFixed(0)} · min ${roi.stats.min.toFixed(0)} · max ${roi.stats.max.toFixed(0)} · ${roi.stats.areaCm2.toFixed(2)} cm²`,
+        sliceIndex >= 0 ? t('measure.slice', { n: sliceIndex + 1 }) : '',
+      ]);
+    }
+  }
+
+  const infoHtml = infoPairs
+    .map(([key, value]) => `<div><b>${esc(key)}</b><span>${esc(value)}</span></div>`)
+    .join('');
+  const tableHtml = rows.length
+    ? `<table><tbody>${rows
+        .map((row) => `<tr>${row.map((cell, index) => (index === 1 ? `<td><strong>${esc(cell)}</strong></td>` : `<td>${esc(cell)}</td>`)).join('')}</tr>`)
+        .join('')}</tbody></table>`
+    : `<p class="empty">${esc(t('report.empty'))}</p>`;
+  const generated = new Date().toLocaleString(getLang() === 'el' ? 'el-GR' : 'en-GB');
+  const html = `<!doctype html><html lang="${getLang()}"><head><meta charset="utf-8"><title>${esc(t('report.title'))}</title><style>
+    body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#111827;margin:0;padding:16px;}
+    h1{font-size:20px;margin:0 0 10px;} h2{font-size:15px;margin:16px 0 6px;}
+    .meta{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-size:12px;margin-bottom:12px;}
+    .meta div{display:flex;gap:8px;} .meta b{color:#4b5563;font-weight:600;min-width:108px;}
+    .shot{width:100%;text-align:center;margin:10px 0;} .shot img{max-width:100%;max-height:15cm;object-fit:contain;border:1px solid #d1d5db;}
+    table{width:100%;border-collapse:collapse;font-size:12px;} td{padding:5px 6px;border-bottom:1px solid #e5e7eb;}
+    .empty{font-size:12px;color:#6b7280;} .foot{margin-top:16px;font-size:10px;color:#6b7280;}
+    @media print{body{padding:0} .shot img{max-height:14cm;}}
+  </style></head><body>
+    <h1>${esc(t('report.title'))}</h1>
+    <div class="meta">${infoHtml}</div>
+    ${imageUrl ? `<div class="shot"><img src="${imageUrl}" alt=""></div>` : ''}
+    <h2>${esc(t('report.measurements'))}</h2>
+    ${tableHtml}
+    <p class="foot">${esc(t('report.disclaimer'))} · ${esc(t('report.generated'))}: ${esc(generated)}</p>
+  </body></html>`;
+
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  document.body.append(frame);
+  await new Promise((resolve) => {
+    frame.onload = resolve;
+    frame.srcdoc = html;
+  });
+  const img = frame.contentDocument?.querySelector('img');
+  if (img && !img.complete) {
+    await new Promise((resolve) => {
+      img.onload = resolve;
+      img.onerror = resolve;
+      setTimeout(resolve, 1500);
+    });
+  }
+  frame.contentWindow?.focus();
+  frame.contentWindow?.print();
+  setTimeout(() => {
+    if (imageUrl) {
+      URL.revokeObjectURL(imageUrl);
+    }
+    frame.remove();
+  }, 60000);
+}
+
 function openExportSheet() {
   if (state.activeSeries < 0) {
     showToast(t('toast.noStudy'));
@@ -2239,7 +2388,19 @@ function openExportSheet() {
         showToast(t('export.error'));
       }
     });
-    wrap.append(png, json);
+    const print = document.createElement('button');
+    print.type = 'button';
+    print.id = 'export-print-btn';
+    print.className = 'ghost-btn';
+    print.textContent = t('export.print');
+    print.addEventListener('click', () => {
+      closeSheet();
+      printReport().catch((error) => {
+        console.error(error);
+        showToast(t('export.error'));
+      });
+    });
+    wrap.append(png, json, print);
 
     if (typeof navigator.share === 'function') {
       const share = document.createElement('button');
@@ -2977,6 +3138,7 @@ function bindUi() {
   els.mipZoomIn.addEventListener('click', () => state.mip?.zoomBy(1.25));
   els.mipZoomOut.addEventListener('click', () => state.mip?.zoomBy(0.8));
   els.mipResetBtn.addEventListener('click', () => state.mip?.resetView());
+  els.mipSpinBtn.addEventListener('click', () => state.mip?.toggleSpin());
   els.langBtn.addEventListener('click', toggleLanguage);
   els.emptyLangBtn.addEventListener('click', toggleLanguage);
   els.themeBtn.addEventListener('click', cycleTheme);

@@ -511,6 +511,19 @@ try {
       timeout: 5000,
     });
     console.log('ok - reset restores default window after preset');
+    await page.locator('#presets-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    await page.fill('#wl-width-input', '1200');
+    await page.fill('#wl-level-input', '300');
+    await page.locator('#wl-apply-btn').click();
+    await page.waitForFunction(() => /W 1200\s+L 300/.test(document.getElementById('overlay-bl').textContent), null, {
+      timeout: 5000,
+    });
+    console.log('ok - manual W/L numeric entry applies values');
+    await page.locator('#reset-btn').click();
+    await page.waitForFunction(() => /W 2063\s+L 136/.test(document.getElementById('overlay-bl').textContent), null, {
+      timeout: 5000,
+    });
 
     // --- Measurements (distance + angle) ---
     const vpBox = await page.locator('#viewport').boundingBox();
@@ -602,6 +615,25 @@ try {
       /\.png$/.test(pngDownload.suggestedFilename()) && pngBytes.length > 2000 && pngBytes[1] === 0x50,
       'export PNG downloads a valid image',
     );
+
+    // --- Print / PDF summary (built into a hidden print frame) ---
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    await page.locator('#export-print-btn').click();
+    await page.waitForFunction(
+      () => {
+        const frame = document.querySelector('iframe');
+        return !!frame && (frame.srcdoc || '').includes('Σύνοψη εξέτασης');
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const report = await page.evaluate(() => {
+      const frame = document.querySelector('iframe');
+      return { hasImage: (frame.srcdoc || '').includes('<img'), hasDistance: (frame.srcdoc || '').includes('mm') };
+    });
+    assert(report.hasImage && report.hasDistance, 'print report includes annotated image and measurements');
+    await page.evaluate(() => document.querySelectorAll('iframe').forEach((f) => f.remove()));
 
     // --- Measurement list sheet: list + delete individual ---
     await page.locator('#measure-list-btn').click();
@@ -848,6 +880,22 @@ try {
     assert(zoomBefore !== zoomAfter, '3D zoom button changes the view');
     await page.locator('#mip-reset-btn').click();
     await page.waitForTimeout(400);
+    const spinBefore = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    await page.locator('#mip-spin-btn').click();
+    await page.waitForTimeout(700);
+    const spinAfter = await page.evaluate(
+      (before) => ({
+        changed: document.getElementById('mip-canvas').toDataURL() !== before,
+        active: document.getElementById('mip-spin-btn').classList.contains('active'),
+      }),
+      spinBefore,
+    );
+    assert(spinAfter.changed && spinAfter.active, '3D auto-rotate spins the volume');
+    await page.locator('#mip-spin-btn').click();
+    assert(
+      !(await page.locator('#mip-spin-btn').evaluate((b) => b.classList.contains('active'))),
+      '3D auto-rotate stops',
+    );
     await page.locator('#mip-btn').click();
     await page.waitForFunction(() => !document.body.classList.contains('mip-mode'), null, { timeout: 10000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();

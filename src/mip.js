@@ -15,6 +15,7 @@ const VOLUME_T1 = 0.86;
 const VOLUME_OPACITY = 0.42;
 const VOLUME_EARLY_EXIT = 0.97;
 const ROTATE_STEP_YAW = 0.12;
+const SPIN_SPEED = 0.55; // radians per second
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -105,6 +106,7 @@ export function createMipView({
   getMode,
   onWindowChange,
   onStyleChange,
+  onSpinChange,
 }) {
   const canvas = root.querySelector('canvas');
   const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
@@ -127,6 +129,9 @@ export function createMipView({
   let refineTimer = 0;
   let wantHigh = false;
   let destroyed = false;
+  let spin = false;
+  let spinRaf = 0;
+  let lastSpinTs = 0;
 
   const frameBuffers = new Map();
   const offscreen = document.createElement('canvas');
@@ -412,6 +417,33 @@ export function createMipView({
     schedule(false);
   }
 
+  function spinLoop(ts) {
+    if (!spin || destroyed) {
+      spinRaf = 0;
+      return;
+    }
+    if (!drag) {
+      const dt = lastSpinTs ? Math.min(0.05, (ts - lastSpinTs) / 1000) : 0.016;
+      if (dt > 0) {
+        yaw += dt * SPIN_SPEED;
+        schedule(false);
+      }
+    }
+    lastSpinTs = ts;
+    spinRaf = requestAnimationFrame(spinLoop);
+  }
+
+  function setSpin(next) {
+    spin = Boolean(next);
+    cancelAnimationFrame(spinRaf);
+    spinRaf = 0;
+    lastSpinTs = 0;
+    if (spin && !destroyed) {
+      spinRaf = requestAnimationFrame(spinLoop);
+    }
+    onSpinChange?.(spin);
+  }
+
   function setStyle(next) {
     const value = next === 'mip' ? 'mip' : 'volume';
     if (value === style) {
@@ -548,6 +580,9 @@ export function createMipView({
     getStyle: () => style,
     setStyle,
     toggleStyle: () => setStyle(style === 'volume' ? 'mip' : 'volume'),
+    getSpin: () => spin,
+    setSpin,
+    toggleSpin: () => setSpin(!spin),
     zoomBy(factor) {
       zoom = clamp(zoom * factor, 0.6, 5);
       schedule(true);
@@ -565,6 +600,7 @@ export function createMipView({
     destroy() {
       destroyed = true;
       cancelAnimationFrame(rafId);
+      cancelAnimationFrame(spinRaf);
       clearTimeout(refineTimer);
       observer.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
