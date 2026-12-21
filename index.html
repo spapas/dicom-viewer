@@ -91,12 +91,25 @@
             <option value="gpu">GPU</option>
             <option value="mesh" data-i18n="engine.mesh">Surface</option>
           </select>
+          <select id="mip-preset-select" class="mip-preset-select" aria-label="3D preset" data-i18n-title="tip.preset" data-i18n-aria="tip.preset">
+            <option value="auto" data-i18n="mip.preset.auto">Auto</option>
+            <option value="bone" data-i18n="mip.preset.bone">Bone</option>
+            <option value="soft" data-i18n="mip.preset.soft">Soft tissue</option>
+            <option value="lung" data-i18n="mip.preset.lung">Lung</option>
+            <option value="angio" data-i18n="mip.preset.angio">Vessels</option>
+          </select>
           <button id="mip-style-btn" class="mip-style-btn" type="button">Volume</button>
+          <div id="mip-clip-panel" class="mip-clip-panel" hidden>
+            <button id="mip-clip-axis" type="button" data-i18n-title="tip.clipAxis" data-i18n-aria="tip.clipAxis">Z</button>
+            <input id="mip-clip-range" type="range" min="0" max="95" step="1" value="0" aria-label="Clip">
+            <span id="mip-clip-value" class="mono">0%</span>
+          </div>
           <div class="mip-zoom">
             <button id="mip-zoom-in" type="button" aria-label="Zoom in">+</button>
             <button id="mip-zoom-out" type="button" aria-label="Zoom out">−</button>
             <button id="mip-reset-btn" type="button" aria-label="Reset 3D view">⟲</button>
             <button id="mip-spin-btn" type="button" aria-label="Auto-rotate 3D" data-i18n-title="tip.spin" data-i18n-aria="tip.spin">⟳</button>
+            <button id="mip-clip-btn" type="button" aria-label="Clip volume" data-i18n-title="tip.clip" data-i18n-aria="tip.clip">✂</button>
           </div>
         </div>
         <div id="offline-badge" data-i18n="status.offline">Εκτός σύνδεσης</div>

@@ -72,6 +72,8 @@ Files stay on your device — nothing is uploaded anywhere.
   - **GPU** — WebGL2 ray marcher uploading the volume as a 3D texture (half-float, up to 288³ grid), rendered in device pixels with half-resolution preview while dragging/spinning and full-resolution refinement when idle; Volume style adds soft opacity ramp, key/fill lights, specular highlight, depth cueing and a warm tint for dense tissue.
   - **Surface** — marching-tetrahedra iso-surface mesh, shaded and lightly bone-tinted; follows the window as threshold.
 - **Volume** style (shaded opacity rendering with gradient shading) for CT, **MIP** style (maximum intensity projection) for MR / toggle (Classic & GPU).
+- **Transfer presets (CT)**: top-right dropdown **Auto** (follows W/L), **Bone**, **Soft tissue**, **Lung**, **Vessels** — each with its own HU range and opacity, applied across all three engines (Surface uses the preset to pick its iso-threshold).
+- **Clip plane**: **✂** button in the right button column opens a panel with an axis button (**X / Y / Z**) and a cut slider (0–95%) that slices away one side of the volume so you can look inside; works on Classic, GPU and Surface.
 - Drag to rotate, pinch to zoom + pan, wheel and +/− buttons to zoom, reset button, **auto-rotate** toggle.
 - Progressive quality: fast low-resolution while interacting, full-resolution refinement when idle (Classic).
 - Anisotropic volume binning keeps side views smooth; auto-fit framing fills the screen.
@@ -165,7 +167,7 @@ node scripts/smoke.mjs <sample-dir> [screenshot-dir]
 ```
 
 - `test:unit` runs `scripts/test-dicom.mjs` (grouping, geometric sorting, duplicate SOP removal, multi-frame image IDs) and `scripts/test-glossary.mjs` (tokenizer, boundaries, unique keys, English parity).
-- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin/engine switching (Classic/GPU/Surface), PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
+- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin/engine switching (Classic/GPU/Surface) with transfer presets and clip plane, PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
 - Sample fixtures are not committed: pass a folder containing `CT_small.dcm`, `MR_small.dcm`, `rtdose.dcm`, `sample.zip`, `series24/` (create with `scripts/make-test-series.mjs`) and optionally `compressed/` with JPEG-LS/JPEG 2000 files.
 - `node scripts/pack-folder.mjs <source-root> <out-dir>` turns a disc/CD export tree into clean per-exam `.zip` files (DICOM only, deduplicated).
 
@@ -193,9 +195,9 @@ main.js (UI state, sheets, measurements, export, PACS, PWA)
    ├── gestures.js ── pointer / pinch / wheel → viewer
    ├── thumbs.js  ── background thumbnail queue
    ├── mpr.js     ── volume load from slices + 3-plane renderer + MPR measurements
-   ├── mip.js     ── 3D Classic engine: CPU volume/MIP ray marcher + zoom/pan/spin
-   ├── gpu3d.js   ── 3D GPU engine: WebGL2 3D-texture ray marcher
-   ├── mesh3d.js  ── 3D Surface engine: marching tetrahedra mesh + WebGL shading
+   ├── mip.js     ── 3D Classic engine: CPU volume/MIP ray marcher + zoom/pan/spin/clip
+   ├── gpu3d.js   ── 3D GPU engine: WebGL2 3D-texture ray marcher + presets/clip
+   ├── mesh3d.js  ── 3D Surface engine: marching tetrahedra mesh + WebGL shading/clip
    ├── glossary.js / glossary-en.js / i18n.js ── pure data + tokenizer + translations
    └── style.css  ── responsive layout + dark/light CSS variables
 ```

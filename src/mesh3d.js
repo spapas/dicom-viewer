@@ -3,6 +3,7 @@ const MAX_DIM_FINE = 88;
 const MAX_DIM_COARSE = 68;
 const MIN_WINDOW_WIDTH = 1;
 const MESH_T0 = 0.48;
+const MESH_PRESET_T0 = 0.22;
 const ROTATE_SENSITIVITY = 0.009;
 const MAX_PITCH = 1.45;
 const SPIN_SPEED = 0.55;
@@ -122,7 +123,9 @@ uniform vec2 uScale; // x=zoom/(viewHalf*aspect), y=zoom/viewHalf
 uniform vec2 uPanNdc;
 uniform float uRadius;
 varying vec3 vNormal;
+varying vec3 vObjPos;
 void main() {
+  vObjPos = aPos;
   float x = dot(aPos, uRight);
   float y = dot(aPos, uUp);
   float z = dot(aPos, uDir);
@@ -136,7 +139,11 @@ varying vec3 vNormal;
 uniform float uBase;
 uniform float uInvert;
 uniform vec3 uLight;
+uniform vec3 uClipNormal;
+uniform float uClipOffset;
+varying vec3 vObjPos;
 void main() {
+  if (dot(vObjPos, uClipNormal) > uClipOffset) discard;
   vec3 n = normalize(vNormal);
   float d = max(dot(n, uLight), 0.0);
   float fill = max(dot(n, normalize(vec3(-0.5, -0.2, 0.6))), 0.0) * 0.22;
@@ -151,6 +158,8 @@ export function createMesh3dView({
   volume,
   window: initialWindow,
   invert = false,
+  initialPreset = null,
+  initialClip = null,
   getMode,
   onWindowChange,
   onSpinChange,
@@ -198,6 +207,8 @@ export function createMesh3dView({
     base: gl.getUniformLocation(program, 'uBase'),
     invert: gl.getUniformLocation(program, 'uInvert'),
     light: gl.getUniformLocation(program, 'uLight'),
+    clipNormal: gl.getUniformLocation(program, 'uClipNormal'),
+    clipOffset: gl.getUniformLocation(program, 'uClipOffset'),
   };
   const posBuf = gl.createBuffer();
   const normBuf = gl.createBuffer();
@@ -212,6 +223,9 @@ export function createMesh3dView({
   let windowWidth = initialWindow?.width ?? 400;
   let windowLevel = initialWindow?.level ?? 40;
   let inverted = invert;
+  let preset = initialPreset;
+  let clipAxis = initialClip?.axis ?? 2;
+  let clipCut = initialClip?.cut ?? 0;
   let yaw = 0.65;
   let pitch = 0.38;
   let zoom = 1;
@@ -228,8 +242,10 @@ export function createMesh3dView({
   let meshCount = 0;
 
   function thresholdNow() {
-    const low = windowLevel - windowWidth / 2;
-    return low + MESH_T0 * windowWidth;
+    if (preset) {
+      return preset.low + MESH_PRESET_T0 * (preset.high - preset.low);
+    }
+    return windowLevel - windowWidth / 2 + MESH_T0 * windowWidth;
   }
 
   // Trilinear lookup of the precomputed gradient field keeps shading smooth across voxels.
@@ -447,7 +463,12 @@ export function createMesh3dView({
     const scaleX = zoom / (viewHalf * aspect);
     const scaleY = zoom / viewHalf;
     const panNdc = [-panU * scaleX, -panV * scaleY];
-    const base = clamp(0.55 + ((thresholdNow() - (windowLevel - windowWidth / 2)) / Math.max(MIN_WINDOW_WIDTH, windowWidth)) * 0.45, 0.3, 1);
+    const low = preset ? preset.low : windowLevel - windowWidth / 2;
+    const span = Math.max(MIN_WINDOW_WIDTH, preset ? preset.high - preset.low : windowWidth);
+    const base = clamp(0.55 + ((thresholdNow() - low) / span) * 0.45, 0.3, 1);
+    const bounds = [physW, physH, physD];
+    const clipNormal = [0, 0, 0];
+    clipNormal[clipAxis] = 1;
 
     gl.useProgram(program);
     gl.uniform3f(loc.right, right[0], right[1], right[2]);
@@ -459,6 +480,8 @@ export function createMesh3dView({
     gl.uniform1f(loc.base, base);
     gl.uniform1f(loc.invert, inverted ? 1 : 0);
     gl.uniform3f(loc.light, 0.35, 0.55, -0.75);
+    gl.uniform3f(loc.clipNormal, clipNormal[0], clipNormal[1], clipNormal[2]);
+    gl.uniform1f(loc.clipOffset, bounds[clipAxis] * (1 - clipCut));
 
     gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
     gl.enableVertexAttribArray(loc.pos);
@@ -652,6 +675,16 @@ export function createMesh3dView({
     getSpin: () => spin,
     setSpin,
     toggleSpin: () => setSpin(!spin),
+    setPreset(next) {
+      preset = next;
+      scheduleRebuild(false);
+      schedule();
+    },
+    setClip(axis, cut) {
+      clipAxis = clamp(Math.round(axis), 0, 2);
+      clipCut = clamp(cut, 0, 0.95);
+      schedule();
+    },
     getCanvas: () => canvas,
     getMeshInfo: () => ({ vertices: meshCount, center: meshSum }),
     render: schedule,

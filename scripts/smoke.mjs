@@ -916,6 +916,40 @@ try {
     }));
     assert(gpuState.engine === 'gpu' && gpuState.w > 1, `3D GPU engine mounts (${gpuState.engine})`);
     assert(await dragCanvas(), '3D GPU view renders and rotates on drag');
+
+    // --- 3D presets + clip plane (CT) ---
+    const gpuAuto = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    await page.selectOption('#mip-preset-select', 'bone');
+    await page.waitForTimeout(800);
+    const gpuBone = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    assert(gpuAuto !== gpuBone, '3D preset changes rendering');
+    await page.locator('#mip-clip-btn').click();
+    await page.waitForFunction(() => !document.getElementById('mip-clip-panel').hidden, null, { timeout: 3000 });
+    await page.locator('#mip-clip-range').evaluate((el) => {
+      el.value = '40';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForTimeout(600);
+    assert(
+      await page.locator('#mip-clip-btn').evaluate((b) => b.classList.contains('active')),
+      'clip slider marks clip button active',
+    );
+    const gpuClip = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    assert(gpuClip !== gpuBone, 'clip plane cuts the 3D volume');
+    const axisBefore = await page.locator('#mip-clip-axis').textContent();
+    await page.locator('#mip-clip-axis').click();
+    assert(
+      (await page.locator('#mip-clip-axis').textContent()) !== axisBefore,
+      'clip axis cycles X/Y/Z',
+    );
+    await page.locator('#mip-clip-range').evaluate((el) => {
+      el.value = '0';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.locator('#mip-clip-btn').click();
+    await page.selectOption('#mip-preset-select', 'auto');
+    await page.waitForTimeout(400);
+
     await page.selectOption('#mip-engine-select', 'mesh');
     await page.waitForTimeout(1200);
     const meshState = await page.evaluate(() => ({

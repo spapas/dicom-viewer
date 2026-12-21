@@ -1253,10 +1253,10 @@ body.mpr-mode #overlay-bl {
   pointer-events: none;
 }
 
-.mip-engine-select {
+.mip-engine-select,
+.mip-preset-select {
   position: absolute;
   top: 8px;
-  left: 50%;
   z-index: 3;
   height: 30px;
   padding: 0 8px;
@@ -1267,13 +1267,72 @@ body.mpr-mode #overlay-bl {
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;
-  transform: translateX(-50%);
   cursor: pointer;
 }
 
-.mip-engine-select option {
+.mip-engine-select {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.mip-preset-select {
+  top: 36px;
+  right: 10px;
+  max-width: 96px;
+}
+
+.mip-preset-select[hidden] {
+  display: none;
+}
+
+.mip-engine-select option,
+.mip-preset-select option {
   background: #0b1118;
   color: #e6edf5;
+}
+
+.mip-clip-panel {
+  position: absolute;
+  left: 10px;
+  bottom: 52px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: var(--glass-bg);
+  color: var(--glass-text);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.mip-clip-panel[hidden] {
+  display: none;
+}
+
+.mip-clip-panel button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--glass-text);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mip-clip-panel input[type='range'] {
+  width: 124px;
+  accent-color: var(--glass-accent);
+}
+
+.mip-clip-panel #mip-clip-value {
+  min-width: 34px;
+  text-align: right;
 }
 
 .mip-style-btn {

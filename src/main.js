@@ -32,6 +32,16 @@ const THEME_KEY = 'dicomViewerTheme';
 const THEME_MODES = ['auto', 'light', 'dark'];
 const MIP_ENGINE_KEY = 'dicomViewer3dEngine';
 const MIP_ENGINES = ['classic', 'gpu', 'mesh'];
+// CT density ranges (HU) and opacity per 3D transfer preset; presets bypass W/L.
+const MIP_PRESETS = {
+  bone: { low: 250, high: 1400, opacity: 0.55 },
+  soft: { low: -160, high: 360, opacity: 0.3 },
+  lung: { low: -950, high: -300, opacity: 0.3 },
+  angio: { low: 130, high: 650, opacity: 0.6 },
+};
+const MIP_PRESET_IDS = ['auto', ...Object.keys(MIP_PRESETS)];
+const CLIP_AXIS_LABELS = ['X', 'Y', 'Z'];
+const CLIP_MAX_PERCENT = 95;
 let mipEngine = loadMipEngine();
 
 function loadMipEngine() {
@@ -121,6 +131,12 @@ const els = {
   mipView: $('mip-view'),
   mipStyleBtn: $('mip-style-btn'),
   mipEngineSelect: $('mip-engine-select'),
+  mipPresetSelect: $('mip-preset-select'),
+  mipClipBtn: $('mip-clip-btn'),
+  mipClipPanel: $('mip-clip-panel'),
+  mipClipAxis: $('mip-clip-axis'),
+  mipClipRange: $('mip-clip-range'),
+  mipClipValue: $('mip-clip-value'),
   mipLabel: document.querySelector('#mip-view .mip-label'),
   focusExit: $('focus-exit'),
   toolbarScroll: $('toolbar-scroll'),
@@ -191,6 +207,8 @@ const state = {
   mipWindow: null,
   mipInvert: false,
   mipStyle: 'volume',
+  mipPreset: 'auto',
+  mipClip: { axis: 2, cut: 0 },
   inverted: false,
   cineFps: 0,
   cineTimer: null,
@@ -1798,9 +1816,39 @@ function resetMipCanvas() {
   old.replaceWith(fresh);
 }
 
+/* ---------- 3D presets & clip plane ---------- */
+
+// Presets are absolute CT Hounsfield ranges, so they only apply to CT series.
+function resolveMipPreset() {
+  const series = state.seriesList[state.activeSeries];
+  if ((series?.modality || '').toUpperCase() !== 'CT') {
+    return null;
+  }
+  return state.mipPreset !== 'auto' ? MIP_PRESETS[state.mipPreset] ?? null : null;
+}
+
+function syncMipTools() {
+  const isCt = (state.seriesList[state.activeSeries]?.modality || '').toUpperCase() === 'CT';
+  els.mipPresetSelect.hidden = !isCt;
+  els.mipPresetSelect.value = state.mipPreset;
+  const cut = Math.round(state.mipClip.cut * 100);
+  els.mipClipRange.value = String(cut);
+  els.mipClipValue.textContent = `${cut}%`;
+  els.mipClipAxis.textContent = CLIP_AXIS_LABELS[state.mipClip.axis];
+  els.mipClipBtn.classList.toggle('active', cut > 0);
+}
+
+function resetMipTools() {
+  state.mipPreset = 'auto';
+  state.mipClip = { axis: 2, cut: 0 };
+  els.mipClipPanel.hidden = true;
+  syncMipTools();
+}
+
 function teardownMip() {
   state.mipToken++;
   state.mipVolume = null;
+  resetMipTools();
   if (!state.mip) {
     resetMipCanvas();
     document.body.classList.remove('mip-mode');
@@ -1846,6 +1894,8 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       updateMipLabel();
     },
   };
+  const initialPreset = resolveMipPreset();
+  const initialClip = { ...state.mipClip };
   if (engine === 'gpu') {
     return createGpuView({
       root: els.mipView,
@@ -1853,6 +1903,8 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       window: windowValue,
       invert,
       initialStyle: style,
+      initialPreset,
+      initialClip,
       ...callbacks,
     });
   }
@@ -1862,6 +1914,8 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       volume,
       window: windowValue,
       invert,
+      initialPreset,
+      initialClip,
       getMode: callbacks.getMode,
       onWindowChange: callbacks.onWindowChange,
       onSpinChange: callbacks.onSpinChange,
@@ -1873,6 +1927,8 @@ function createEngineView(engine, volume, windowValue, invert, style) {
     window: windowValue,
     invert,
     initialStyle: style,
+    initialPreset,
+    initialClip,
     ...callbacks,
   });
 }
@@ -1922,6 +1978,7 @@ function mountMipEngine(engine) {
   els.mipStyleBtn.hidden = activeEngine === 'mesh';
   updateMipLabel();
   els.mipEngineSelect.value = activeEngine;
+  syncMipTools();
   state.gestures?.setEnabled(false);
   updateMipOverlays();
   return true;
@@ -1979,6 +2036,7 @@ function enterMip() {
       state.mipWindow = { ...initialWindow };
       state.mipInvert = state.inverted;
       state.mipStyle = (series.modality || '').toUpperCase() === 'CT' ? 'volume' : 'mip';
+      resetMipTools();
       els.mipView.hidden = false;
       document.body.classList.add('mip-mode');
       els.mipBtn.classList.add('active');
@@ -3285,6 +3343,26 @@ function bindUi() {
     if (state.mip && state.mipVolume) {
       mountMipEngine(mipEngine);
     }
+  });
+  els.mipPresetSelect.addEventListener('change', () => {
+    const next = els.mipPresetSelect.value;
+    state.mipPreset = MIP_PRESET_IDS.includes(next) ? next : 'auto';
+    state.mip?.setPreset?.(resolveMipPreset());
+  });
+  els.mipClipBtn.addEventListener('click', () => {
+    els.mipClipPanel.hidden = !els.mipClipPanel.hidden;
+  });
+  els.mipClipAxis.addEventListener('click', () => {
+    state.mipClip.axis = (state.mipClip.axis + 1) % 3;
+    els.mipClipAxis.textContent = CLIP_AXIS_LABELS[state.mipClip.axis];
+    state.mip?.setClip?.(state.mipClip.axis, state.mipClip.cut);
+  });
+  els.mipClipRange.addEventListener('input', () => {
+    const cut = Math.min(CLIP_MAX_PERCENT, Math.max(0, Number(els.mipClipRange.value) || 0));
+    state.mipClip.cut = cut / 100;
+    els.mipClipValue.textContent = `${cut}%`;
+    els.mipClipBtn.classList.toggle('active', cut > 0);
+    state.mip?.setClip?.(state.mipClip.axis, state.mipClip.cut);
   });
   els.langBtn.addEventListener('click', toggleLanguage);
   els.emptyLangBtn.addEventListener('click', toggleLanguage);

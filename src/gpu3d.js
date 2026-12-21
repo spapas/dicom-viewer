@@ -117,6 +117,7 @@ out vec4 outColor;
 uniform sampler3D uVol;
 uniform vec2 uRes;
 uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight, uLight2;
+uniform vec3 uHalfBox, uClipMax;
 uniform vec2 uPan;
 uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
 uniform float uT0, uT1, uOpacity, uEarlyExit;
@@ -136,11 +137,11 @@ void main() {
   vec2 px = gl_FragCoord.xy - 0.5 * uRes;
   vec2 p = px * uWorldPerPix + uPan;
   vec3 ro = uRight * p.x + uUp * p.y;
-  vec3 halfBox = 0.5 * uDims * uSpacing;
 
+  // Ray/box slab test; uClipMax shortens one axis to clip the volume.
   vec3 invDir = 1.0 / uDir;
-  vec3 t0 = (-halfBox - ro) * invDir;
-  vec3 t1 = (halfBox - ro) * invDir;
+  vec3 t0 = (-uHalfBox - ro) * invDir;
+  vec3 t1 = (uClipMax - ro) * invDir;
   vec3 tmin = min(t0, t1);
   vec3 tmax = max(t0, t1);
   float tNear = max(max(tmin.x, tmin.y), tmin.z);
@@ -200,6 +201,8 @@ export function createGpuView({
   window: initialWindow,
   invert = false,
   initialStyle = 'volume',
+  initialPreset = null,
+  initialClip = null,
   getMode,
   onWindowChange,
   onStyleChange,
@@ -272,7 +275,7 @@ export function createGpuView({
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
   const u = {};
-  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uPan', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit']) {
+  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit']) {
     u[name] = gl.getUniformLocation(program, name);
   }
 
@@ -280,6 +283,9 @@ export function createGpuView({
   let windowLevel = initialWindow?.level ?? 40;
   let inverted = invert;
   let style = initialStyle === 'mip' ? 'mip' : 'volume';
+  let preset = initialPreset;
+  let clipAxis = initialClip?.axis ?? 2;
+  let clipCut = initialClip?.cut ?? 0;
   let yaw = 0.65;
   let pitch = 0.38;
   let zoom = 1;
@@ -351,6 +357,13 @@ export function createGpuView({
     const fz = -dir[2] * 0.3 - up[2] * 0.55 - right[2] * 0.55;
     const fl = Math.hypot(fx, fy, fz) || 1;
 
+    // Presets bypass W/L with fixed density range and opacity.
+    const low = preset ? preset.low : windowLevel - windowWidth / 2;
+    const width = Math.max(MIN_WINDOW_WIDTH, preset ? preset.high - preset.low : windowWidth);
+    const half = [physW / 2, physH / 2, physD / 2];
+    const clipMax = [...half];
+    clipMax[clipAxis] = half[clipAxis] * (1 - 2 * clipCut);
+
     gl.uniform1i(u.uVol, 0);
     gl.uniform2f(u.uRes, pixelW, pixelH);
     gl.uniform3f(u.uDims, vol.cols, vol.rows, vol.slices);
@@ -361,16 +374,18 @@ export function createGpuView({
     gl.uniform3f(u.uDir, dir[0], dir[1], dir[2]);
     gl.uniform3f(u.uLight, lx / ll, ly / ll, lz / ll);
     gl.uniform3f(u.uLight2, fx / fl, fy / fl, fz / fl);
+    gl.uniform3f(u.uHalfBox, half[0], half[1], half[2]);
+    gl.uniform3f(u.uClipMax, clipMax[0], clipMax[1], clipMax[2]);
     gl.uniform2f(u.uPan, panU, panV);
     gl.uniform1f(u.uWorldPerPix, worldPerPix);
-    gl.uniform1f(u.uLow, windowLevel - windowWidth / 2);
-    gl.uniform1f(u.uInvWidth, 1 / Math.max(MIN_WINDOW_WIDTH, windowWidth));
+    gl.uniform1f(u.uLow, low);
+    gl.uniform1f(u.uInvWidth, 1 / width);
     gl.uniform1f(u.uInvert, inverted ? 1 : 0);
     gl.uniform1f(u.uMode, style === 'mip' ? 1 : 0);
     gl.uniform1f(u.uStep, preview ? step * STEP_FACTOR_PREVIEW : step);
-    gl.uniform1f(u.uT0, VOLUME_T0);
-    gl.uniform1f(u.uT1, VOLUME_T1);
-    gl.uniform1f(u.uOpacity, VOLUME_OPACITY);
+    gl.uniform1f(u.uT0, preset ? 0 : VOLUME_T0);
+    gl.uniform1f(u.uT1, preset ? 1 : VOLUME_T1);
+    gl.uniform1f(u.uOpacity, preset?.opacity ?? VOLUME_OPACITY);
     gl.uniform1f(u.uEarlyExit, VOLUME_EARLY_EXIT);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -596,6 +611,15 @@ export function createGpuView({
     getSpin: () => spin,
     setSpin,
     toggleSpin: () => setSpin(!spin),
+    setPreset(next) {
+      preset = next;
+      schedule();
+    },
+    setClip(axis, cut) {
+      clipAxis = clamp(Math.round(axis), 0, 2);
+      clipCut = clamp(cut, 0, 0.95);
+      schedule(true);
+    },
     getCanvas: () => canvas,
     render: schedule,
     destroy() {

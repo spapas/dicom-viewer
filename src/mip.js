@@ -103,6 +103,8 @@ export function createMipView({
   window: initialWindow,
   invert = false,
   initialStyle = 'volume',
+  initialPreset = null,
+  initialClip = null,
   getMode,
   onWindowChange,
   onStyleChange,
@@ -118,6 +120,9 @@ export function createMipView({
   let windowLevel = initialWindow?.level ?? 40;
   let inverted = invert;
   let style = initialStyle === 'mip' ? 'mip' : 'volume';
+  let preset = initialPreset;
+  let clipAxis = initialClip?.axis ?? 2;
+  let clipCut = initialClip?.cut ?? 0;
   let yaw = 0.65;
   let pitch = 0.38;
   let zoom = 1;
@@ -232,8 +237,14 @@ export function createMipView({
     const lLen = Math.hypot(lx, ly, lz) || 1;
     const light = [lx / lLen, ly / lLen, lz / lLen];
 
-    const gain = 1 / Math.max(MIN_WINDOW_WIDTH, windowWidth);
-    const low = windowLevel - windowWidth / 2;
+    const span = Math.max(MIN_WINDOW_WIDTH, preset ? preset.high - preset.low : windowWidth);
+    const gain = 1 / span;
+    const low = preset ? preset.low : windowLevel - windowWidth / 2;
+    const t0 = preset ? 0 : VOLUME_T0;
+    const t1 = preset ? 1 : VOLUME_T1;
+    const opacity = preset?.opacity ?? VOLUME_OPACITY;
+    const clipMax = [physW, physH, physD];
+    clipMax[clipAxis] = bounds[clipAxis] * (1 - clipCut);
     // Fit the projected volume box to the view so the anatomy fills the screen.
     const halfU =
       0.5 * (Math.abs(right[0]) * physW + Math.abs(right[1]) * physH + Math.abs(right[2]) * physD) * 1.04;
@@ -260,14 +271,14 @@ export function createMipView({
         for (let a = 0; a < 3; a++) {
           const d = dir[a];
           if (Math.abs(d) < 1e-8) {
-            if (p[a] < 0 || p[a] > bounds[a]) {
+            if (p[a] < 0 || p[a] > clipMax[a]) {
               miss = true;
               break;
             }
             continue;
           }
           let t1 = (0 - p[a]) / d;
-          let t2 = (bounds[a] - p[a]) / d;
+          let t2 = (clipMax[a] - p[a]) / d;
           if (t1 > t2) {
             const tmp = t1;
             t1 = t2;
@@ -316,8 +327,8 @@ export function createMipView({
               gray = clamp((best - low) * gain * 255, 0, 255);
             }
           } else {
-            const threshold = low + VOLUME_T0 * windowWidth;
-            const range = Math.max(1, (VOLUME_T1 - VOLUME_T0) * windowWidth);
+            const threshold = low + t0 * span;
+            const range = Math.max(1, (t1 - t0) * span);
             let accR = 0;
             let accA = 0;
             for (let k = 0; k <= count; k++) {
@@ -329,7 +340,9 @@ export function createMipView({
                 if (nearest >= threshold) {
                   const val = trilinear(cx, cy, cz);
                   if (val >= threshold) {
-                    const alpha = clamp((val - threshold) / range, 0, 1) * VOLUME_OPACITY;
+                    const s = clamp((val - threshold) / range, 0, 1);
+                    // Presets use a smoothstep ramp like the GPU engine to cut low-density noise.
+                    const alpha = (preset ? s * s * (3 - 2 * s) : s) * opacity;
                     if (alpha > 0.002) {
                       const gi = (iz * rows + iy) * cols + ix;
                       let nx = grads[gi * 3];
@@ -584,6 +597,15 @@ export function createMipView({
     getSpin: () => spin,
     setSpin,
     toggleSpin: () => setSpin(!spin),
+    setPreset(next) {
+      preset = next;
+      schedule(true);
+    },
+    setClip(axis, cut) {
+      clipAxis = clamp(Math.round(axis), 0, 2);
+      clipCut = clamp(cut, 0, 0.95);
+      schedule(false);
+    },
     zoomBy(factor) {
       zoom = clamp(zoom * factor, 0.6, 5);
       schedule(true);
