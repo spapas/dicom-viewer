@@ -1253,6 +1253,29 @@ body.mpr-mode #overlay-bl {
   pointer-events: none;
 }
 
+.mip-engine-select {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 3;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: var(--glass-bg);
+  color: var(--glass-text);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+
+.mip-engine-select option {
+  background: #0b1118;
+  color: #e6edf5;
+}
+
 .mip-style-btn {
   position: absolute;
   left: 50%;

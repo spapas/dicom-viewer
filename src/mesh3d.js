@@ -1,0 +1,673 @@
+// Surface (mesh) 3D view: marching tetrahedra iso-surface on a coarse grid + WebGL shading.
+const MAX_DIM_FINE = 88;
+const MAX_DIM_COARSE = 68;
+const MIN_WINDOW_WIDTH = 1;
+const MESH_T0 = 0.48;
+const ROTATE_SENSITIVITY = 0.009;
+const MAX_PITCH = 1.45;
+const SPIN_SPEED = 0.55;
+const REBUILD_DELAY_MS = 240;
+const MAX_TRIANGLES = 250000;
+// Standard 6-tetrahedra cube split (all tets share the 0-7 diagonal, so faces match across cubes).
+const TETS = [
+  [0, 1, 3, 7],
+  [0, 1, 5, 7],
+  [0, 2, 3, 7],
+  [0, 2, 6, 7],
+  [0, 4, 5, 7],
+  [0, 4, 6, 7],
+];
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+function buildField(volume, maxDim) {
+  const factorXY = Math.max(1, Math.ceil(Math.max(volume.cols, volume.rows) / maxDim));
+  const binnedXY = Math.max(volume.spacingX, volume.spacingY) * factorXY;
+  let factorZ = Math.max(1, Math.round(volume.spacingZ / binnedXY));
+  factorZ = Math.max(factorZ, Math.ceil(volume.slices / 90));
+  const cols = Math.ceil(volume.cols / factorXY);
+  const rows = Math.ceil(volume.rows / factorXY);
+  const slices = Math.ceil(volume.slices / factorZ);
+  const data = new Float32Array(cols * rows * slices);
+  const src = volume.data;
+  const srcCols = volume.cols;
+  const srcRows = volume.rows;
+  const srcStride = srcCols * srcRows;
+  for (let z = 0; z < slices; z++) {
+    const z0 = z * factorZ;
+    const z1 = Math.min(volume.slices, z0 + factorZ);
+    for (let y = 0; y < rows; y++) {
+      const y0 = y * factorXY;
+      const y1 = Math.min(volume.rows, y0 + factorXY);
+      for (let x = 0; x < cols; x++) {
+        const x0 = x * factorXY;
+        const x1 = Math.min(volume.cols, x0 + factorXY);
+        let sum = 0;
+        let count = 0;
+        let max = -Infinity;
+        for (let zz = z0; zz < z1; zz++) {
+          const zb = zz * srcStride;
+          for (let yy = y0; yy < y1; yy++) {
+            const rb = zb + yy * srcCols;
+            for (let xx = x0; xx < x1; xx++) {
+              const v = src[rb + xx];
+              sum += v;
+              count++;
+              if (v > max) {
+                max = v;
+              }
+            }
+          }
+        }
+        data[(z * rows + y) * cols + x] = max === -Infinity ? 0 : 0.5 * (sum / Math.max(1, count)) + 0.5 * max;
+      }
+    }
+  }
+  // Light 3x3x3 smoothing removes CT noise speckles from the iso-surface.
+  const smooth = new Float32Array(data.length);
+  for (let z = 0; z < slices; z++) {
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        let sum = 0;
+        let weight = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          const zz = z + dz;
+          if (zz < 0 || zz >= slices) continue;
+          for (let dy = -1; dy <= 1; dy++) {
+            const yy = y + dy;
+            if (yy < 0 || yy >= rows) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const xx = x + dx;
+              if (xx < 0 || xx >= cols) continue;
+              const w = dx === 0 && dy === 0 && dz === 0 ? 4 : dx === 0 && dy === 0 || dx === 0 && dz === 0 || dy === 0 && dz === 0 ? 2 : 1;
+              sum += data[(zz * rows + yy) * cols + xx] * w;
+              weight += w;
+            }
+          }
+        }
+        smooth[(z * rows + y) * cols + x] = sum / weight;
+      }
+    }
+  }
+  data.set(smooth);
+
+  const sx = volume.spacingX * factorXY;
+  const sy = volume.spacingY * factorXY;
+  const sz = volume.spacingZ * factorZ;
+  const grads = new Float32Array(cols * rows * slices * 3);
+  for (let z = 0; z < slices; z++) {
+    const zp = z > 0 ? z - 1 : z;
+    const zn = z < slices - 1 ? z + 1 : z;
+    for (let y = 0; y < rows; y++) {
+      const yp = y > 0 ? y - 1 : y;
+      const yn = y < rows - 1 ? y + 1 : y;
+      for (let x = 0; x < cols; x++) {
+        const xp = x > 0 ? x - 1 : x;
+        const xn = x < cols - 1 ? x + 1 : x;
+        const i = (z * rows + y) * cols + x;
+        grads[i * 3] = (data[(z * rows + y) * cols + xn] - data[(z * rows + y) * cols + xp]) / (2 * sx);
+        grads[i * 3 + 1] = (data[(z * rows + yn) * cols + x] - data[(z * rows + yp) * cols + x]) / (2 * sy);
+        grads[i * 3 + 2] = (data[(zn * rows + y) * cols + x] - data[(zp * rows + y) * cols + x]) / (2 * sz);
+      }
+    }
+  }
+  return { cols, rows, slices, data, grads, spacingX: sx, spacingY: sy, spacingZ: sz };
+}
+
+const VERT_SRC = `
+attribute vec3 aPos;
+attribute vec3 aNormal;
+uniform vec3 uRight, uUp, uDir;
+uniform vec2 uScale; // x=zoom/(viewHalf*aspect), y=zoom/viewHalf
+uniform vec2 uPanNdc;
+uniform float uRadius;
+varying vec3 vNormal;
+void main() {
+  float x = dot(aPos, uRight);
+  float y = dot(aPos, uUp);
+  float z = dot(aPos, uDir);
+  gl_Position = vec4(x * uScale.x + uPanNdc.x, y * uScale.y + uPanNdc.y, 0.5 + 0.45 * (z / uRadius), 1.0);
+  vNormal = vec3(dot(aNormal, uRight), dot(aNormal, uUp), dot(aNormal, uDir));
+}`;
+
+const FRAG_SRC = `
+precision mediump float;
+varying vec3 vNormal;
+uniform float uBase;
+uniform float uInvert;
+uniform vec3 uLight;
+void main() {
+  vec3 n = normalize(vNormal);
+  float d = max(dot(n, uLight), 0.0);
+  float fill = max(dot(n, normalize(vec3(-0.5, -0.2, 0.6))), 0.0) * 0.22;
+  float shade = 0.26 + 0.74 * d + fill;
+  float c = clamp(uBase * shade, 0.0, 1.0);
+  c = mix(c, 1.0 - c, uInvert);
+  gl_FragColor = vec4(vec3(c) * vec3(1.0, 0.95, 0.86), 1.0);
+}`;
+
+export function createMesh3dView({
+  root,
+  volume,
+  window: initialWindow,
+  invert = false,
+  getMode,
+  onWindowChange,
+  onSpinChange,
+}) {
+  const canvas = root.querySelector('canvas');
+  const gl = canvas.getContext('webgl', { antialias: true, preserveDrawingBuffer: true, alpha: false });
+  if (!gl) {
+    return null;
+  }
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
+  const field = buildField(volume, coarse ? MAX_DIM_COARSE : MAX_DIM_FINE);
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh) || 'shader');
+    }
+    return sh;
+  }
+  const program = gl.createProgram();
+  try {
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERT_SRC));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG_SRC));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || 'link');
+    }
+  } catch (error) {
+    console.warn('Mesh 3D unavailable:', error);
+    return null;
+  }
+  gl.useProgram(program);
+
+  const loc = {
+    pos: gl.getAttribLocation(program, 'aPos'),
+    normal: gl.getAttribLocation(program, 'aNormal'),
+    right: gl.getUniformLocation(program, 'uRight'),
+    up: gl.getUniformLocation(program, 'uUp'),
+    dir: gl.getUniformLocation(program, 'uDir'),
+    scale: gl.getUniformLocation(program, 'uScale'),
+    pan: gl.getUniformLocation(program, 'uPanNdc'),
+    radius: gl.getUniformLocation(program, 'uRadius'),
+    base: gl.getUniformLocation(program, 'uBase'),
+    invert: gl.getUniformLocation(program, 'uInvert'),
+    light: gl.getUniformLocation(program, 'uLight'),
+  };
+  const posBuf = gl.createBuffer();
+  const normBuf = gl.createBuffer();
+  let vertexCount = 0;
+
+  const physW = field.cols * field.spacingX;
+  const physH = field.rows * field.spacingY;
+  const physD = field.slices * field.spacingZ;
+  const center = [physW / 2, physH / 2, physD / 2];
+  const radius = 0.5 * Math.hypot(physW, physH, physD);
+
+  let windowWidth = initialWindow?.width ?? 400;
+  let windowLevel = initialWindow?.level ?? 40;
+  let inverted = invert;
+  let yaw = 0.65;
+  let pitch = 0.38;
+  let zoom = 1;
+  let panU = 0;
+  let panV = 0;
+  let spin = false;
+  let spinRaf = 0;
+  let lastSpinTs = 0;
+  let rafId = 0;
+  let rebuildTimer = 0;
+  let destroyed = false;
+  let lastThreshold = null;
+  let meshSum = [0, 0, 0];
+  let meshCount = 0;
+
+  function thresholdNow() {
+    const low = windowLevel - windowWidth / 2;
+    return low + MESH_T0 * windowWidth;
+  }
+
+  // Trilinear lookup of the precomputed gradient field keeps shading smooth across voxels.
+  function gradientNormal(px, py, pz) {
+    const fx = clamp(px / field.spacingX - 0.5, 0, field.cols - 1);
+    const fy = clamp(py / field.spacingY - 0.5, 0, field.rows - 1);
+    const fz = clamp(pz / field.spacingZ - 0.5, 0, field.slices - 1);
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const z0 = Math.floor(fz);
+    const x1 = Math.min(field.cols - 1, x0 + 1);
+    const y1 = Math.min(field.rows - 1, y0 + 1);
+    const z1 = Math.min(field.slices - 1, z0 + 1);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const tz = fz - z0;
+    const sample = (x, y, z) => {
+      const gi = ((z * field.rows + y) * field.cols + x) * 3;
+      return [field.grads[gi], field.grads[gi + 1], field.grads[gi + 2]];
+    };
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+    const c00 = mix3(sample(x0, y0, z0), sample(x1, y0, z0), tx);
+    const c10 = mix3(sample(x0, y1, z0), sample(x1, y1, z0), tx);
+    const c01 = mix3(sample(x0, y0, z1), sample(x1, y0, z1), tx);
+    const c11 = mix3(sample(x0, y1, z1), sample(x1, y1, z1), tx);
+    const c0 = mix3(c00, c10, ty);
+    const c1 = mix3(c01, c11, ty);
+    const g = mix3(c0, c1, tz);
+    const nx = -g[0];
+    const ny = -g[1];
+    const nz = -g[2];
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-6) {
+      return [0, 0, 1];
+    }
+    return [nx / len, ny / len, nz / len];
+  }
+
+  function extractMesh(threshold) {
+    const positions = [];
+    const normals = [];
+    let triCount = 0;
+    const { cols, rows, slices, data, spacingX: sx, spacingY: sy, spacingZ: sz } = field;
+    const cube = new Float32Array(8);
+    const cubePos = new Float32Array(24);
+    const tetVals = new Float32Array(4);
+    const tetPts = new Float32Array(12);
+
+    const interp = (a, b) => {
+      const va = tetVals[a];
+      const vb = tetVals[b];
+      const t = Math.abs(vb - va) < 1e-6 ? 0.5 : (threshold - va) / (vb - va);
+      const ax = tetPts[a * 3];
+      const ay = tetPts[a * 3 + 1];
+      const az = tetPts[a * 3 + 2];
+      return [ax + (tetPts[b * 3] - ax) * t, ay + (tetPts[b * 3 + 1] - ay) * t, az + (tetPts[b * 3 + 2] - az) * t];
+    };
+    const pushTri = (p0, p1, p2) => {
+      for (const p of [p0, p1, p2]) {
+        const n = gradientNormal(p[0], p[1], p[2]);
+        positions.push(p[0], p[1], p[2]);
+        normals.push(n[0], n[1], n[2]);
+      }
+      triCount++;
+    };
+
+    outer: for (let z = 0; z < slices - 1; z++) {
+      for (let y = 0; y < rows - 1; y++) {
+        for (let x = 0; x < cols - 1; x++) {
+          let anyIn = false;
+          let anyOut = false;
+          for (let c = 0; c < 8; c++) {
+            const cx = x + (c & 1);
+            const cy = y + ((c >> 1) & 1);
+            const cz = z + ((c >> 2) & 1);
+            const v = data[(cz * rows + cy) * cols + cx];
+            cube[c] = v;
+            cubePos[c * 3] = cx * sx;
+            cubePos[c * 3 + 1] = cy * sy;
+            cubePos[c * 3 + 2] = cz * sz;
+            if (v >= threshold) {
+              anyIn = true;
+            } else {
+              anyOut = true;
+            }
+          }
+          if (!anyIn || !anyOut) {
+            continue;
+          }
+          for (const tet of TETS) {
+            let mask = 0;
+            for (let k = 0; k < 4; k++) {
+              const c = tet[k];
+              tetVals[k] = cube[c];
+              tetPts[k * 3] = cubePos[c * 3];
+              tetPts[k * 3 + 1] = cubePos[c * 3 + 1];
+              tetPts[k * 3 + 2] = cubePos[c * 3 + 2];
+              if (cube[c] >= threshold) {
+                mask |= 1 << k;
+              }
+            }
+            if (mask === 0 || mask === 15) {
+              continue;
+            }
+            const inside = [];
+            const outside = [];
+            for (let k = 0; k < 4; k++) {
+              (mask & (1 << k) ? inside : outside).push(k);
+            }
+            if (inside.length === 1) {
+              const i = inside[0];
+              pushTri(interp(i, outside[0]), interp(i, outside[1]), interp(i, outside[2]));
+            } else if (inside.length === 3) {
+              const o = outside[0];
+              pushTri(interp(o, inside[0]), interp(o, inside[1]), interp(o, inside[2]));
+            } else {
+              const [i0, i1] = inside;
+              const [o0, o1] = outside;
+              const a = interp(i0, o0);
+              const b = interp(i0, o1);
+              const c = interp(i1, o1);
+              const d = interp(i1, o0);
+              pushTri(a, b, c);
+              pushTri(a, c, d);
+            }
+            if (triCount >= MAX_TRIANGLES) {
+              break outer;
+            }
+          }
+        }
+      }
+    }
+
+    const pos = new Float32Array(positions);
+    const nrm = new Float32Array(normals);
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
+    vertexCount = pos.length / 3;
+    meshCount = vertexCount;
+    if (vertexCount) {
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      for (let i = 0; i < vertexCount; i++) {
+        cx += pos[i * 3];
+        cy += pos[i * 3 + 1];
+        cz += pos[i * 3 + 2];
+      }
+      meshSum = [cx / vertexCount, cy / vertexCount, cz / vertexCount];
+    }
+  }
+
+  function scheduleRebuild(immediate) {
+    clearTimeout(rebuildTimer);
+    rebuildTimer = 0;
+    const threshold = thresholdNow();
+    const run = () => {
+      if (destroyed || threshold === lastThreshold) {
+        return;
+      }
+      lastThreshold = threshold;
+      extractMesh(threshold);
+      schedule();
+    };
+    if (immediate) {
+      run();
+    } else {
+      rebuildTimer = setTimeout(run, REBUILD_DELAY_MS);
+    }
+  }
+
+  function render() {
+    if (destroyed) {
+      return;
+    }
+    const cssW = root.clientWidth;
+    const cssH = root.clientHeight;
+    if (!cssW || !cssH) {
+      return;
+    }
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pixelW = Math.max(2, Math.round(cssW * dpr));
+    const pixelH = Math.max(2, Math.round(cssH * dpr));
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+    gl.viewport(0, 0, pixelW, pixelH);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!vertexCount) {
+      return;
+    }
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.CULL_FACE);
+
+    const cp = Math.cos(pitch);
+    const dir = [cp * Math.sin(yaw), Math.sin(pitch), cp * Math.cos(yaw)];
+    let right = [dir[2], 0, -dir[0]];
+    const rl = Math.hypot(right[0], right[1], right[2]);
+    right = rl < 1e-5 ? [1, 0, 0] : [right[0] / rl, right[1] / rl, right[2] / rl];
+    const up = [
+      right[1] * dir[2] - right[2] * dir[1],
+      right[2] * dir[0] - right[0] * dir[2],
+      right[0] * dir[1] - right[1] * dir[0],
+    ];
+    const halfU = 0.5 * (Math.abs(right[0]) * physW + Math.abs(right[1]) * physH + Math.abs(right[2]) * physD) * 1.04;
+    const halfV = 0.5 * (Math.abs(up[0]) * physW + Math.abs(up[1]) * physH + Math.abs(up[2]) * physD) * 1.04;
+    const viewHalf = Math.max(halfU, halfV);
+    const aspect = cssW / cssH;
+    const scaleX = zoom / (viewHalf * aspect);
+    const scaleY = zoom / viewHalf;
+    const panNdc = [-panU * scaleX, -panV * scaleY];
+    const base = clamp(0.55 + ((thresholdNow() - (windowLevel - windowWidth / 2)) / Math.max(MIN_WINDOW_WIDTH, windowWidth)) * 0.45, 0.3, 1);
+
+    gl.useProgram(program);
+    gl.uniform3f(loc.right, right[0], right[1], right[2]);
+    gl.uniform3f(loc.up, up[0], up[1], up[2]);
+    gl.uniform3f(loc.dir, dir[0], dir[1], dir[2]);
+    gl.uniform2f(loc.scale, scaleX, scaleY);
+    gl.uniform2f(loc.pan, panNdc[0], panNdc[1]);
+    gl.uniform1f(loc.radius, radius);
+    gl.uniform1f(loc.base, base);
+    gl.uniform1f(loc.invert, inverted ? 1 : 0);
+    gl.uniform3f(loc.light, 0.35, 0.55, -0.75);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.enableVertexAttribArray(loc.pos);
+    gl.vertexAttribPointer(loc.pos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.enableVertexAttribArray(loc.normal);
+    gl.vertexAttribPointer(loc.normal, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+  }
+
+  function schedule() {
+    if (rafId || destroyed) {
+      return;
+    }
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      render();
+    });
+  }
+
+  function setWindow(width, level) {
+    windowWidth = Math.max(MIN_WINDOW_WIDTH, width);
+    windowLevel = level;
+    onWindowChange?.(windowWidth, windowLevel);
+    scheduleRebuild(false);
+    schedule();
+  }
+
+  function spinLoop(ts) {
+    if (!spin || destroyed) {
+      spinRaf = 0;
+      return;
+    }
+    if (!drag && pointers.size === 0) {
+      const dt = lastSpinTs ? Math.min(0.05, (ts - lastSpinTs) / 1000) : 0.016;
+      if (dt > 0) {
+        yaw += dt * SPIN_SPEED;
+        schedule();
+      }
+    }
+    lastSpinTs = ts;
+    spinRaf = requestAnimationFrame(spinLoop);
+  }
+
+  function setSpin(next) {
+    spin = Boolean(next);
+    cancelAnimationFrame(spinRaf);
+    spinRaf = 0;
+    lastSpinTs = 0;
+    if (spin && !destroyed) {
+      spinRaf = requestAnimationFrame(spinLoop);
+    }
+    onSpinChange?.(spin);
+  }
+
+  const pointers = new Map();
+  let drag = null;
+
+  function pinchState() {
+    const pts = [...pointers.values()];
+    if (pts.length < 2) {
+      return null;
+    }
+    const [a, b] = pts;
+    return {
+      dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+  }
+
+  function onPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    canvas.setPointerCapture?.(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size >= 2) {
+      drag = { kind: 'pinch', pinch: pinchState(), zoom, panU, panV };
+      return;
+    }
+    drag = {
+      id: event.pointerId,
+      kind: getMode?.() === 'window' ? 'window' : 'rotate',
+      x: event.clientX,
+      y: event.clientY,
+      width: windowWidth,
+      level: windowLevel,
+      yaw,
+      pitch,
+    };
+  }
+
+  function onPointerMove(event) {
+    if (!pointers.has(event.pointerId)) {
+      return;
+    }
+    event.preventDefault();
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (drag?.kind === 'pinch') {
+      const pinch = pinchState();
+      if (!pinch) {
+        return;
+      }
+      zoom = clamp(drag.zoom * (pinch.dist / drag.pinch.dist), 0.6, 5);
+      const scale = (2 * radius) / Math.max(1, Math.min(root.clientWidth, root.clientHeight)) / drag.zoom;
+      panU = drag.panU - (pinch.mid.x - drag.pinch.mid.x) * scale;
+      panV = drag.panV + (pinch.mid.y - drag.pinch.mid.y) * scale;
+      schedule();
+      return;
+    }
+    if (!drag || drag.id !== event.pointerId) {
+      return;
+    }
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (drag.kind === 'window') {
+      const w = Math.max(1, root.clientWidth);
+      const h = Math.max(1, root.clientHeight);
+      setWindow(drag.width * (1 + dx / w), drag.level + (dy / h) * drag.width);
+      return;
+    }
+    yaw = drag.yaw + dx * ROTATE_SENSITIVITY;
+    pitch = clamp(drag.pitch + dy * ROTATE_SENSITIVITY, -MAX_PITCH, MAX_PITCH);
+    schedule();
+  }
+
+  function onPointerUp(event) {
+    if (!pointers.has(event.pointerId)) {
+      return;
+    }
+    canvas.releasePointerCapture?.(event.pointerId);
+    pointers.delete(event.pointerId);
+    if (pointers.size === 0) {
+      drag = null;
+    } else if (pointers.size === 1) {
+      const [id, pt] = [...pointers.entries()][0];
+      drag = {
+        id,
+        kind: getMode?.() === 'window' ? 'window' : 'rotate',
+        x: pt.x,
+        y: pt.y,
+        width: windowWidth,
+        level: windowLevel,
+        yaw,
+        pitch,
+      };
+    }
+  }
+
+  function onWheel(event) {
+    event.preventDefault();
+    zoom = clamp(zoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.6, 5);
+    schedule();
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  const observer = new ResizeObserver(() => schedule());
+  observer.observe(root);
+
+  scheduleRebuild(true);
+  onSpinChange?.(false);
+  schedule();
+  onWindowChange?.(windowWidth, windowLevel);
+
+  return {
+    engine: 'mesh',
+    getWindow: () => ({ width: windowWidth, level: windowLevel }),
+    setWindow,
+    getInvert: () => inverted,
+    setInvert(value) {
+      inverted = Boolean(value);
+      schedule();
+    },
+    zoomBy(factor) {
+      zoom = clamp(zoom * factor, 0.6, 5);
+      schedule();
+    },
+    resetView() {
+      zoom = 1;
+      panU = 0;
+      panV = 0;
+      yaw = 0.65;
+      pitch = 0.38;
+      schedule();
+    },
+    getSpin: () => spin,
+    setSpin,
+    toggleSpin: () => setSpin(!spin),
+    getCanvas: () => canvas,
+    getMeshInfo: () => ({ vertices: meshCount, center: meshSum }),
+    render: schedule,
+    destroy() {
+      destroyed = true;
+      cancelAnimationFrame(rafId);
+      cancelAnimationFrame(spinRaf);
+      clearTimeout(rebuildTimer);
+      observer.disconnect();
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerUp);
+      canvas.removeEventListener('wheel', onWheel);
+      const lose = gl.getExtension('WEBGL_lose_context');
+      lose?.loseContext();
+    },
+  };
+}

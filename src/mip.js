@@ -570,6 +570,7 @@ export function createMipView({
   onWindowChange?.(windowWidth, windowLevel);
 
   return {
+    engine: 'classic',
     getWindow: () => ({ width: windowWidth, level: windowLevel }),
     setWindow,
     getInvert: () => inverted,

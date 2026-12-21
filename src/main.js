@@ -8,6 +8,8 @@ import { GLOSSARY_EN } from './glossary-en.js';
 import { t, getLang, setLang, applyStaticTranslations } from './i18n.js';
 import { canBuildVolume, loadVolume, createMprView } from './mpr.js';
 import { createMipView } from './mip.js';
+import { createGpuView } from './gpu3d.js';
+import { createMesh3dView } from './mesh3d.js';
 import { wadors } from '@cornerstonejs/dicom-image-loader';
 import { registerSW } from 'virtual:pwa-register';
 
@@ -28,6 +30,18 @@ const PACS_HISTORY_KEY = 'dicomViewerPacsHistory';
 const PACS_HISTORY_MAX = 5;
 const THEME_KEY = 'dicomViewerTheme';
 const THEME_MODES = ['auto', 'light', 'dark'];
+const MIP_ENGINE_KEY = 'dicomViewer3dEngine';
+const MIP_ENGINES = ['classic', 'gpu', 'mesh'];
+let mipEngine = loadMipEngine();
+
+function loadMipEngine() {
+  try {
+    const saved = localStorage.getItem(MIP_ENGINE_KEY);
+    return MIP_ENGINES.includes(saved) ? saved : 'classic';
+  } catch {
+    return 'classic';
+  }
+}
 let pacsAuthHeader = '';
 let deferredInstallPrompt = null;
 let themeMode = loadThemeMode();
@@ -106,6 +120,7 @@ const els = {
   mprView: $('mpr-view'),
   mipView: $('mip-view'),
   mipStyleBtn: $('mip-style-btn'),
+  mipEngineSelect: $('mip-engine-select'),
   mipLabel: document.querySelector('#mip-view .mip-label'),
   focusExit: $('focus-exit'),
   toolbarScroll: $('toolbar-scroll'),
@@ -172,6 +187,10 @@ const state = {
   mip: null,
   mipToken: 0,
   mipDefaultWindow: null,
+  mipVolume: null,
+  mipWindow: null,
+  mipInvert: false,
+  mipStyle: 'volume',
   inverted: false,
   cineFps: 0,
   cineTimer: null,
@@ -1627,6 +1646,7 @@ function applyLanguage() {
     renderOverlay();
   }
   state.mpr?.refreshLabels?.();
+  updateMipLabel();
   if (!els.sheet.hidden) {
     closeSheet();
   }
@@ -1767,9 +1787,22 @@ function updateMipOverlays() {
   els.zoomInfo.textContent = '3D';
 }
 
+// Each engine requests its own context type, so give every engine a fresh canvas element.
+function resetMipCanvas() {
+  const old = els.mipView.querySelector('canvas');
+  if (!old) {
+    return;
+  }
+  const fresh = document.createElement('canvas');
+  fresh.id = old.id;
+  old.replaceWith(fresh);
+}
+
 function teardownMip() {
   state.mipToken++;
+  state.mipVolume = null;
   if (!state.mip) {
+    resetMipCanvas();
     document.body.classList.remove('mip-mode');
     els.mipView.hidden = true;
     els.mipBtn.classList.remove('active');
@@ -1780,6 +1813,7 @@ function teardownMip() {
   state.mip = null;
   const snapshot = { win: mip.getWindow(), invert: mip.getInvert() };
   mip.destroy();
+  resetMipCanvas();
   els.mipView.hidden = true;
   els.mipSpinBtn.classList.remove('active');
   document.body.classList.remove('mip-mode');
@@ -1787,6 +1821,110 @@ function teardownMip() {
   els.mipBtn.setAttribute('aria-pressed', 'false');
   state.gestures?.setEnabled(true);
   return snapshot;
+}
+
+// Label reflects the active engine and, for the ray marchers, the current style.
+function updateMipLabel() {
+  const view = state.mip;
+  const engine = view?.engine ?? mipEngine;
+  if (engine === 'mesh') {
+    els.mipLabel.textContent = t('mip.label.mesh');
+    return;
+  }
+  const style = view?.getStyle?.() ?? state.mipStyle;
+  els.mipLabel.textContent = style === 'volume' ? t('mip.label.volume') : t('mip.label.mip');
+}
+
+function createEngineView(engine, volume, windowValue, invert, style) {
+  const callbacks = {
+    getMode: () => state.mode,
+    onWindowChange: () => updateMipOverlays(),
+    onSpinChange: (active) => els.mipSpinBtn.classList.toggle('active', active),
+    onStyleChange: (nextStyle) => {
+      state.mipStyle = nextStyle;
+      els.mipStyleBtn.textContent = nextStyle === 'volume' ? 'Volume' : 'MIP';
+      updateMipLabel();
+    },
+  };
+  if (engine === 'gpu') {
+    return createGpuView({
+      root: els.mipView,
+      volume,
+      window: windowValue,
+      invert,
+      initialStyle: style,
+      ...callbacks,
+    });
+  }
+  if (engine === 'mesh') {
+    return createMesh3dView({
+      root: els.mipView,
+      volume,
+      window: windowValue,
+      invert,
+      getMode: callbacks.getMode,
+      onWindowChange: callbacks.onWindowChange,
+      onSpinChange: callbacks.onSpinChange,
+    });
+  }
+  return createMipView({
+    root: els.mipView,
+    volume,
+    window: windowValue,
+    invert,
+    initialStyle: style,
+    ...callbacks,
+  });
+}
+
+function mountMipEngine(engine) {
+  const volume = state.mipVolume;
+  if (!volume) {
+    return false;
+  }
+  const prev = state.mip;
+  const windowValue = prev ? prev.getWindow() : (state.mipWindow ?? { width: 400, level: 40 });
+  const invert = prev ? prev.getInvert() : state.mipInvert;
+  const style = prev?.getStyle?.() ?? state.mipStyle;
+  if (prev) {
+    prev.destroy();
+    state.mip = null;
+  }
+  els.mipSpinBtn.classList.remove('active');
+  resetMipCanvas();
+
+  let view = null;
+  try {
+    view = createEngineView(engine, volume, windowValue, invert, style);
+  } catch (error) {
+    console.warn(error);
+    view = null;
+  }
+  if (!view && engine !== 'classic') {
+    showToast(t('toast.mipFailed'));
+    mipEngine = 'classic';
+    try {
+      localStorage.setItem(MIP_ENGINE_KEY, mipEngine);
+    } catch {
+      // ignore
+    }
+    resetMipCanvas();
+    view = createEngineView('classic', volume, windowValue, invert, style);
+  }
+  if (!view) {
+    return false;
+  }
+  state.mip = view;
+  state.mipWindow = view.getWindow();
+  state.mipInvert = view.getInvert();
+  state.mipStyle = view.getStyle?.() ?? style;
+  const activeEngine = view.engine ?? mipEngine;
+  els.mipStyleBtn.hidden = activeEngine === 'mesh';
+  updateMipLabel();
+  els.mipEngineSelect.value = activeEngine;
+  state.gestures?.setEnabled(false);
+  updateMipOverlays();
+  return true;
 }
 
 function exitMip(sync = true) {
@@ -1837,27 +1975,24 @@ function enterMip() {
         return;
       }
       state.mipDefaultWindow = series._defaultWindow ? { ...series._defaultWindow } : { ...initialWindow };
+      state.mipVolume = volume;
+      state.mipWindow = { ...initialWindow };
+      state.mipInvert = state.inverted;
+      state.mipStyle = (series.modality || '').toUpperCase() === 'CT' ? 'volume' : 'mip';
       els.mipView.hidden = false;
       document.body.classList.add('mip-mode');
       els.mipBtn.classList.add('active');
       els.mipBtn.setAttribute('aria-pressed', 'true');
-      state.mip = createMipView({
-        root: els.mipView,
-        volume,
-        window: initialWindow,
-        invert: state.inverted,
-        initialStyle: (series.modality || '').toUpperCase() === 'CT' ? 'volume' : 'mip',
-        getMode: () => state.mode,
-        onWindowChange: () => updateMipOverlays(),
-        onStyleChange: (style) => {
-          els.mipStyleBtn.textContent = style === 'volume' ? 'Volume' : 'MIP';
-          els.mipLabel.textContent = style === 'volume' ? '3D Volume' : '3D MIP';
-        },
-        onSpinChange: (active) => {
-          els.mipSpinBtn.classList.toggle('active', active);
-        },
-      });
-      state.gestures?.setEnabled(false);
+      if (!mountMipEngine(mipEngine)) {
+        state.mipVolume = null;
+        els.mipView.hidden = true;
+        document.body.classList.remove('mip-mode');
+        els.mipBtn.classList.remove('active');
+        els.mipBtn.setAttribute('aria-pressed', 'false');
+        hideBusy();
+        showToast(t('toast.mipFailed'));
+        return;
+      }
       hideBusy();
       updateMipOverlays();
     })
@@ -3139,6 +3274,18 @@ function bindUi() {
   els.mipZoomOut.addEventListener('click', () => state.mip?.zoomBy(0.8));
   els.mipResetBtn.addEventListener('click', () => state.mip?.resetView());
   els.mipSpinBtn.addEventListener('click', () => state.mip?.toggleSpin());
+  els.mipEngineSelect.addEventListener('change', () => {
+    const next = MIP_ENGINES.includes(els.mipEngineSelect.value) ? els.mipEngineSelect.value : 'classic';
+    mipEngine = next;
+    try {
+      localStorage.setItem(MIP_ENGINE_KEY, mipEngine);
+    } catch {
+      // ignore
+    }
+    if (state.mip && state.mipVolume) {
+      mountMipEngine(mipEngine);
+    }
+  });
   els.langBtn.addEventListener('click', toggleLanguage);
   els.emptyLangBtn.addEventListener('click', toggleLanguage);
   els.themeBtn.addEventListener('click', cycleTheme);
@@ -3288,6 +3435,7 @@ function onWindowKeyDown(event) {
 
 async function boot() {
   applyStaticTranslations();
+  els.mipEngineSelect.value = mipEngine;
   applyTheme();
   window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
     if (themeMode === 'auto') {

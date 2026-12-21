@@ -66,10 +66,14 @@ Files stay on your device — nothing is uploaded anywhere.
 - Shared W/L, presets and invert; exiting syncs window and slice back to the single view.
 - Built in-house by sampling the slice volume directly (no Cornerstone volume viewports).
 
-### 3D (Volume & MIP)
-- Rotating 3D view of the volume; **Volume** style (shaded opacity rendering with trilinear sampling and gradient Lambert shading) for CT, **MIP** style (maximum intensity projection) for MR / toggle.
+### 3D (Volume, MIP & Surface)
+- **Three selectable engines** from a dropdown inside the 3D view (choice saved on the device; unsupported engines fall back to Classic):
+  - **Classic** — in-house CPU ray marcher; works on any device.
+  - **GPU** — WebGL2 ray marcher uploading the volume as a 3D texture (half-float), same Volume/MIP styles.
+  - **Surface** — marching-tetrahedra iso-surface mesh, shaded and lightly bone-tinted; follows the window as threshold.
+- **Volume** style (shaded opacity rendering with gradient shading) for CT, **MIP** style (maximum intensity projection) for MR / toggle (Classic & GPU).
 - Drag to rotate, pinch to zoom + pan, wheel and +/− buttons to zoom, reset button, **auto-rotate** toggle.
-- Progressive quality: fast low-resolution while interacting, full-resolution refinement when idle.
+- Progressive quality: fast low-resolution while interacting, full-resolution refinement when idle (Classic).
 - Anisotropic volume binning keeps side views smooth; auto-fit framing fills the screen.
 
 ### Medical glossary
@@ -161,7 +165,7 @@ node scripts/smoke.mjs <sample-dir> [screenshot-dir]
 ```
 
 - `test:unit` runs `scripts/test-dicom.mjs` (grouping, geometric sorting, duplicate SOP removal, multi-frame image IDs) and `scripts/test-glossary.mjs` (tokenizer, boundaries, unique keys, English parity).
-- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin, PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
+- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin/engine switching (Classic/GPU/Surface), PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
 - Sample fixtures are not committed: pass a folder containing `CT_small.dcm`, `MR_small.dcm`, `rtdose.dcm`, `sample.zip`, `series24/` (create with `scripts/make-test-series.mjs`) and optionally `compressed/` with JPEG-LS/JPEG 2000 files.
 - `node scripts/pack-folder.mjs <source-root> <out-dir>` turns a disc/CD export tree into clean per-exam `.zip` files (DICOM only, deduplicated).
 
@@ -189,7 +193,9 @@ main.js (UI state, sheets, measurements, export, PACS, PWA)
    ├── gestures.js ── pointer / pinch / wheel → viewer
    ├── thumbs.js  ── background thumbnail queue
    ├── mpr.js     ── volume load from slices + 3-plane renderer + MPR measurements
-   ├── mip.js     ── 3D volume/MIP ray marcher + zoom/pan/spin
+   ├── mip.js     ── 3D Classic engine: CPU volume/MIP ray marcher + zoom/pan/spin
+   ├── gpu3d.js   ── 3D GPU engine: WebGL2 3D-texture ray marcher
+   ├── mesh3d.js  ── 3D Surface engine: marching tetrahedra mesh + WebGL shading
    ├── glossary.js / glossary-en.js / i18n.js ── pure data + tokenizer + translations
    └── style.css  ── responsive layout + dark/light CSS variables
 ```

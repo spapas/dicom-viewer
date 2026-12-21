@@ -1,0 +1,554 @@
+// WebGL2 GPU ray-marcher for the 3D view (Volume + MIP styles).
+const MAX_DIM_FINE = 192;
+const MAX_DIM_COARSE = 160;
+const ROTATE_SENSITIVITY = 0.009;
+const MAX_PITCH = 1.45;
+const MIN_WINDOW_WIDTH = 1;
+const VOLUME_T0 = 0.36;
+const VOLUME_T1 = 0.86;
+const VOLUME_OPACITY = 0.42;
+const VOLUME_EARLY_EXIT = 0.97;
+const MAX_STEPS = 320;
+const ROTATE_STEP_YAW = 0.12;
+const SPIN_SPEED = 0.55;
+const REFINE_DELAY_MS = 140;
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+// IEEE-754 float32 -> half float bits.
+const f32 = new Float32Array(1);
+const u32 = new Uint32Array(f32.buffer);
+function toHalf(value) {
+  f32[0] = value;
+  const x = u32[0];
+  let bits = (x >> 16) & 0x8000;
+  let m = (x >> 12) & 0x07ff;
+  const e = (x >> 23) & 0xff;
+  if (e < 103) {
+    return bits;
+  }
+  if (e > 142) {
+    bits |= 0x7c00;
+    bits |= e === 255 && (x & 0x007fffff) !== 0 ? 0x200 : 0;
+    return bits;
+  }
+  if (e < 113) {
+    m |= 0x0800;
+    bits |= (m >> (114 - e)) + ((m >> (113 - e)) & 1);
+    return bits;
+  }
+  bits |= ((e - 112) << 10) | (m >> 1);
+  bits += m & 1;
+  return bits;
+}
+
+function downsample(volume, maxDim) {
+  const factorXY = Math.max(1, Math.ceil(Math.max(volume.cols, volume.rows) / maxDim));
+  const binnedXY = Math.max(volume.spacingX, volume.spacingY) * factorXY;
+  let factorZ = Math.max(1, Math.round(volume.spacingZ / binnedXY));
+  factorZ = Math.max(factorZ, Math.ceil(volume.slices / 180));
+  const cols = Math.ceil(volume.cols / factorXY);
+  const rows = Math.ceil(volume.rows / factorXY);
+  const slices = Math.ceil(volume.slices / factorZ);
+  const data = new Float32Array(cols * rows * slices);
+  const src = volume.data;
+  const srcCols = volume.cols;
+  const srcRows = volume.rows;
+  const srcStride = srcCols * srcRows;
+  for (let z = 0; z < slices; z++) {
+    const z0 = z * factorZ;
+    const z1 = Math.min(volume.slices, z0 + factorZ);
+    for (let y = 0; y < rows; y++) {
+      const y0 = y * factorXY;
+      const y1 = Math.min(volume.rows, y0 + factorXY);
+      for (let x = 0; x < cols; x++) {
+        const x0 = x * factorXY;
+        const x1 = Math.min(volume.cols, x0 + factorXY);
+        let sum = 0;
+        let count = 0;
+        let max = -Infinity;
+        for (let zz = z0; zz < z1; zz++) {
+          const zb = zz * srcStride;
+          for (let yy = y0; yy < y1; yy++) {
+            const rb = zb + yy * srcCols;
+            for (let xx = x0; xx < x1; xx++) {
+              const v = src[rb + xx];
+              sum += v;
+              count++;
+              if (v > max) {
+                max = v;
+              }
+            }
+          }
+        }
+        data[(z * rows + y) * cols + x] = max === -Infinity ? 0 : 0.5 * (sum / Math.max(1, count)) + 0.5 * max;
+      }
+    }
+  }
+  const half = new Uint16Array(data.length);
+  for (let i = 0; i < data.length; i++) {
+    half[i] = toHalf(data[i]);
+  }
+  return {
+    cols,
+    rows,
+    slices,
+    half,
+    spacingX: volume.spacingX * factorXY,
+    spacingY: volume.spacingY * factorXY,
+    spacingZ: volume.spacingZ * factorZ,
+  };
+}
+
+const VERTEX_SHADER = `#version 300 es
+in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+const FRAG_BODY = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+out vec4 outColor;
+uniform sampler3D uVol;
+uniform vec2 uRes;
+uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight;
+uniform vec2 uPan;
+uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
+uniform float uT0, uT1, uOpacity;
+
+vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing); }
+
+vec3 gradient(vec3 rel) {
+  float h = 0.5 * min(uSpacing.x, min(uSpacing.y, uSpacing.z));
+  float gx = texture(uVol, samplePos(rel + vec3(h, 0.0, 0.0))).r - texture(uVol, samplePos(rel - vec3(h, 0.0, 0.0))).r;
+  float gy = texture(uVol, samplePos(rel + vec3(0.0, h, 0.0))).r - texture(uVol, samplePos(rel - vec3(0.0, h, 0.0))).r;
+  float gz = texture(uVol, samplePos(rel + vec3(0.0, 0.0, h))).r - texture(uVol, samplePos(rel - vec3(0.0, 0.0, h))).r;
+  return vec3(gx, gy, gz) / h;
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy - 0.5 * uRes;
+  vec2 p = px * uWorldPerPix + uPan;
+  vec3 ro = uRight * p.x + uUp * p.y;
+  vec3 halfBox = 0.5 * uDims * uSpacing;
+
+  vec3 invDir = 1.0 / uDir;
+  vec3 t0 = (-halfBox - ro) * invDir;
+  vec3 t1 = (halfBox - ro) * invDir;
+  vec3 tmin = min(t0, t1);
+  vec3 tmax = max(t0, t1);
+  float tNear = max(max(tmin.x, tmin.y), tmin.z);
+  float tFar = min(min(tmax.x, tmax.y), tmax.z);
+  float gray = 0.0;
+  if (tNear <= tFar) {
+    if (uMode < 0.5) {
+      float best = -1e20;
+      for (float t = tNear; t <= tFar; t += uStep) {
+        float v = texture(uVol, samplePos(ro + uDir * t)).r;
+        if (v > best) best = v;
+      }
+      gray = clamp((best - uLow) * uInvWidth, 0.0, 1.0) * 255.0;
+    } else {
+      float threshold = uLow + uT0 / uInvWidth;
+      float range = max(1.0, (uT1 - uT0) / uInvWidth);
+      float accR = 0.0;
+      float accA = 0.0;
+      for (float t = tNear; t <= tFar; t += uStep) {
+        vec3 rel = ro + uDir * t;
+        float val = texture(uVol, samplePos(rel)).r;
+        if (val >= threshold) {
+          float alpha = clamp((val - threshold) / range, 0.0, 1.0) * uOpacity;
+          vec3 n = -normalize(gradient(rel) + vec3(1e-9));
+          float lambert = max(0.0, dot(n, uLight));
+          float shade = 0.28 + 0.72 * lambert;
+          float base = clamp((val - uLow) * uInvWidth, 0.0, 1.0) * 255.0;
+          accR += (1.0 - accA) * alpha * base * shade;
+          accA += (1.0 - accA) * alpha;
+          if (accA >= 0.97) break;
+        }
+      }
+      gray = clamp(accR, 0.0, 255.0);
+    }
+    if (uInvert > 0.5) gray = 255.0 - gray;
+  }
+  outColor = vec4(vec3(gray / 255.0), 1.0);
+}`;
+
+export function createGpuView({
+  root,
+  volume,
+  window: initialWindow,
+  invert = false,
+  initialStyle = 'volume',
+  getMode,
+  onWindowChange,
+  onStyleChange,
+  onSpinChange,
+}) {
+  const canvas = root.querySelector('canvas');
+  const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true, alpha: false });
+  if (!gl) {
+    return null;
+  }
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
+  const vol = downsample(volume, coarse ? MAX_DIM_COARSE : MAX_DIM_FINE);
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(`shader: ${gl.getShaderInfoLog(sh)}`);
+    }
+    return sh;
+  }
+  let program;
+  try {
+    program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX_SHADER));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG_BODY));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || 'link failed');
+    }
+  } catch (error) {
+    console.warn('GPU 3D unavailable:', error);
+    return null;
+  }
+  gl.useProgram(program);
+
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, texture);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  gl.getExtension('OES_texture_float_linear');
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+  gl.texImage3D(
+    gl.TEXTURE_3D,
+    0,
+    gl.R16F,
+    vol.cols,
+    vol.rows,
+    vol.slices,
+    0,
+    gl.RED,
+    gl.HALF_FLOAT,
+    vol.half,
+  );
+  const uploadError = gl.getError();
+  if (uploadError !== gl.NO_ERROR) {
+    console.warn('GPU 3D: 3D texture upload failed', uploadError, vol.cols, vol.rows, vol.slices);
+    return null;
+  }
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(program, 'aPos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const u = {};
+  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uPan', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity']) {
+    u[name] = gl.getUniformLocation(program, name);
+  }
+
+  let windowWidth = initialWindow?.width ?? 400;
+  let windowLevel = initialWindow?.level ?? 40;
+  let inverted = invert;
+  let style = initialStyle === 'mip' ? 'mip' : 'volume';
+  let yaw = 0.65;
+  let pitch = 0.38;
+  let zoom = 1;
+  let panU = 0;
+  let panV = 0;
+  let spin = false;
+  let spinRaf = 0;
+  let lastSpinTs = 0;
+  let rafId = 0;
+  let destroyed = false;
+  const pointers = new Map();
+  let drag = null;
+
+  const physW = vol.cols * vol.spacingX;
+  const physH = vol.rows * vol.spacingY;
+  const physD = vol.slices * vol.spacingZ;
+  const radius = 0.5 * Math.hypot(physW, physH, physD);
+  const step = Math.min(vol.spacingX, vol.spacingY, vol.spacingZ) * 0.9;
+
+  function draw() {
+    if (destroyed) {
+      return;
+    }
+    const cssW = root.clientWidth;
+    const cssH = root.clientHeight;
+    if (!cssW || !cssH) {
+      return;
+    }
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetScale = coarse ? 0.85 : Math.min(1.25, dpr);
+    const pixelW = Math.max(2, Math.round(cssW * targetScale));
+    const pixelH = Math.max(2, Math.round(cssH * targetScale));
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+    gl.viewport(0, 0, pixelW, pixelH);
+    gl.useProgram(program);
+    gl.bindTexture(gl.TEXTURE_3D, texture);
+
+    const cp = Math.cos(pitch);
+    const dir = [cp * Math.sin(yaw), Math.sin(pitch), cp * Math.cos(yaw)];
+    let right = [dir[2], 0, -dir[0]];
+    const rl = Math.hypot(right[0], right[1], right[2]);
+    right = rl < 1e-5 ? [1, 0, 0] : [right[0] / rl, right[1] / rl, right[2] / rl];
+    const up = [
+      right[1] * dir[2] - right[2] * dir[1],
+      right[2] * dir[0] - right[0] * dir[2],
+      right[0] * dir[1] - right[1] * dir[0],
+    ];
+    const halfU = 0.5 * (Math.abs(right[0]) * physW + Math.abs(right[1]) * physH + Math.abs(right[2]) * physD) * 1.04;
+    const halfV = 0.5 * (Math.abs(up[0]) * physW + Math.abs(up[1]) * physH + Math.abs(up[2]) * physD) * 1.04;
+    const viewHalf = Math.max(halfU, halfV);
+    const minRes = Math.min(pixelW, pixelH);
+    const worldPerPix = ((2 * viewHalf) / minRes) / zoom;
+
+    const lx = -dir[0] * 0.78 + up[0] * 0.42 + right[0] * 0.46;
+    const ly = -dir[1] * 0.78 + up[1] * 0.42 + right[1] * 0.46;
+    const lz = -dir[2] * 0.78 + up[2] * 0.42 + right[2] * 0.46;
+    const ll = Math.hypot(lx, ly, lz) || 1;
+
+    gl.uniform1i(u.uVol, 0);
+    gl.uniform2f(u.uRes, pixelW, pixelH);
+    gl.uniform3f(u.uDims, vol.cols, vol.rows, vol.slices);
+    gl.uniform3f(u.uSpacing, vol.spacingX, vol.spacingY, vol.spacingZ);
+    gl.uniform3f(u.uCenter, physW / 2, physH / 2, physD / 2);
+    gl.uniform3f(u.uRight, right[0], right[1], right[2]);
+    gl.uniform3f(u.uUp, up[0], up[1], up[2]);
+    gl.uniform3f(u.uDir, dir[0], dir[1], dir[2]);
+    gl.uniform3f(u.uLight, lx / ll, ly / ll, lz / ll);
+    gl.uniform2f(u.uPan, panU, panV);
+    gl.uniform1f(u.uWorldPerPix, worldPerPix);
+    gl.uniform1f(u.uLow, windowLevel - windowWidth / 2);
+    gl.uniform1f(u.uInvWidth, 1 / Math.max(MIN_WINDOW_WIDTH, windowWidth));
+    gl.uniform1f(u.uInvert, inverted ? 1 : 0);
+    gl.uniform1f(u.uMode, style === 'mip' ? 1 : 0);
+    gl.uniform1f(u.uStep, step);
+    gl.uniform1f(u.uT0, VOLUME_T0);
+    gl.uniform1f(u.uT1, VOLUME_T1);
+    gl.uniform1f(u.uOpacity, VOLUME_OPACITY);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function schedule() {
+    if (rafId || destroyed) {
+      return;
+    }
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      draw();
+    });
+  }
+
+  function setWindow(width, level) {
+    windowWidth = Math.max(MIN_WINDOW_WIDTH, width);
+    windowLevel = level;
+    onWindowChange?.(windowWidth, windowLevel);
+    schedule();
+  }
+
+  function setStyle(next) {
+    const value = next === 'mip' ? 'mip' : 'volume';
+    if (value === style) {
+      return;
+    }
+    style = value;
+    onStyleChange?.(style);
+    schedule();
+  }
+
+  function spinLoop(ts) {
+    if (!spin || destroyed) {
+      spinRaf = 0;
+      return;
+    }
+    if (!drag && pointers.size === 0) {
+      const dt = lastSpinTs ? Math.min(0.05, (ts - lastSpinTs) / 1000) : 0.016;
+      if (dt > 0) {
+        yaw += dt * SPIN_SPEED;
+        schedule();
+      }
+    }
+    lastSpinTs = ts;
+    spinRaf = requestAnimationFrame(spinLoop);
+  }
+
+  function setSpin(next) {
+    spin = Boolean(next);
+    cancelAnimationFrame(spinRaf);
+    spinRaf = 0;
+    lastSpinTs = 0;
+    if (spin && !destroyed) {
+      spinRaf = requestAnimationFrame(spinLoop);
+    }
+    onSpinChange?.(spin);
+  }
+
+  function pinchState() {
+    const pts = [...pointers.values()];
+    if (pts.length < 2) {
+      return null;
+    }
+    const [a, b] = pts;
+    return {
+      dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+  }
+
+  function onPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    canvas.setPointerCapture?.(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size >= 2) {
+      drag = { kind: 'pinch', pinch: pinchState(), zoom, panU, panV };
+      return;
+    }
+    drag = {
+      id: event.pointerId,
+      kind: getMode?.() === 'window' ? 'window' : 'rotate',
+      x: event.clientX,
+      y: event.clientY,
+      width: windowWidth,
+      level: windowLevel,
+      yaw,
+      pitch,
+    };
+  }
+
+  function onPointerMove(event) {
+    if (!pointers.has(event.pointerId)) {
+      return;
+    }
+    event.preventDefault();
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (drag?.kind === 'pinch') {
+      const pinch = pinchState();
+      if (!pinch) {
+        return;
+      }
+      zoom = clamp(drag.zoom * (pinch.dist / drag.pinch.dist), 0.6, 5);
+      const scale = (2 * radius) / Math.max(1, Math.min(root.clientWidth, root.clientHeight)) / drag.zoom;
+      panU = drag.panU - (pinch.mid.x - drag.pinch.mid.x) * scale;
+      panV = drag.panV + (pinch.mid.y - drag.pinch.mid.y) * scale;
+      schedule();
+      return;
+    }
+    if (!drag || drag.id !== event.pointerId) {
+      return;
+    }
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (drag.kind === 'window') {
+      const w = Math.max(1, root.clientWidth);
+      const h = Math.max(1, root.clientHeight);
+      setWindow(drag.width * (1 + dx / w), drag.level + (dy / h) * drag.width);
+      return;
+    }
+    yaw = drag.yaw + dx * ROTATE_SENSITIVITY;
+    pitch = clamp(drag.pitch + dy * ROTATE_SENSITIVITY, -MAX_PITCH, MAX_PITCH);
+    schedule();
+  }
+
+  function onPointerUp(event) {
+    if (!pointers.has(event.pointerId)) {
+      return;
+    }
+    canvas.releasePointerCapture?.(event.pointerId);
+    pointers.delete(event.pointerId);
+    if (pointers.size === 0) {
+      drag = null;
+    } else if (pointers.size === 1) {
+      const [id, pt] = [...pointers.entries()][0];
+      drag = {
+        id,
+        kind: getMode?.() === 'window' ? 'window' : 'rotate',
+        x: pt.x,
+        y: pt.y,
+        width: windowWidth,
+        level: windowLevel,
+        yaw,
+        pitch,
+      };
+    }
+  }
+
+  function onWheel(event) {
+    event.preventDefault();
+    zoom = clamp(zoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.6, 5);
+    schedule();
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  const observer = new ResizeObserver(() => schedule());
+  observer.observe(root);
+
+  onStyleChange?.(style);
+  onSpinChange?.(false);
+  schedule();
+  onWindowChange?.(windowWidth, windowLevel);
+
+  return {
+    engine: 'gpu',
+    getWindow: () => ({ width: windowWidth, level: windowLevel }),
+    setWindow,
+    getInvert: () => inverted,
+    setInvert(value) {
+      inverted = Boolean(value);
+      schedule();
+    },
+    getStyle: () => style,
+    setStyle,
+    toggleStyle: () => setStyle(style === 'volume' ? 'mip' : 'volume'),
+    zoomBy(factor) {
+      zoom = clamp(zoom * factor, 0.6, 5);
+      schedule();
+    },
+    resetView() {
+      zoom = 1;
+      panU = 0;
+      panV = 0;
+      yaw = 0.65;
+      pitch = 0.38;
+      schedule();
+    },
+    getSpin: () => spin,
+    setSpin,
+    toggleSpin: () => setSpin(!spin),
+    getCanvas: () => canvas,
+    render: schedule,
+    destroy() {
+      destroyed = true;
+      cancelAnimationFrame(rafId);
+      cancelAnimationFrame(spinRaf);
+      observer.disconnect();
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerUp);
+      canvas.removeEventListener('wheel', onWheel);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    },
+  };
+}

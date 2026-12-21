@@ -85,7 +85,12 @@
 
         <div id="mip-view" hidden>
           <canvas id="mip-canvas"></canvas>
-          <span class="mip-label">3D Volume</span>
+          <span class="mip-label" data-i18n="mip.label.volume">3D Volume</span>
+          <select id="mip-engine-select" class="mip-engine-select" aria-label="3D engine" data-i18n-title="tip.engine" data-i18n-aria="tip.engine">
+            <option value="classic" data-i18n="engine.classic">Classic</option>
+            <option value="gpu">GPU</option>
+            <option value="mesh" data-i18n="engine.mesh">Surface</option>
+          </select>
           <button id="mip-style-btn" class="mip-style-btn" type="button">Volume</button>
           <div class="mip-zoom">
             <button id="mip-zoom-in" type="button" aria-label="Zoom in">+</button>

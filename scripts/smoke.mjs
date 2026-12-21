@@ -896,6 +896,49 @@ try {
       !(await page.locator('#mip-spin-btn').evaluate((b) => b.classList.contains('active'))),
       '3D auto-rotate stops',
     );
+
+    // --- 3D engine switch: GPU (WebGL) and Surface (mesh) ---
+    const dragCanvas = async () => {
+      const before = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+      await page.mouse.move(mipBox.x + mipBox.width / 2, mipBox.y + mipBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(mipBox.x + mipBox.width / 2 + 90, mipBox.y + mipBox.height / 2 + 20, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForTimeout(500);
+      const after = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+      return before.length > 2000 && before !== after;
+    };
+    await page.selectOption('#mip-engine-select', 'gpu');
+    await page.waitForTimeout(900);
+    const gpuState = await page.evaluate(() => ({
+      engine: document.getElementById('mip-engine-select').value,
+      w: document.getElementById('mip-canvas').width,
+    }));
+    assert(gpuState.engine === 'gpu' && gpuState.w > 1, `3D GPU engine mounts (${gpuState.engine})`);
+    assert(await dragCanvas(), '3D GPU view renders and rotates on drag');
+    await page.selectOption('#mip-engine-select', 'mesh');
+    await page.waitForTimeout(1200);
+    const meshState = await page.evaluate(() => ({
+      engine: document.getElementById('mip-engine-select').value,
+      label: document.querySelector('.mip-label').textContent,
+      styleHidden: document.getElementById('mip-style-btn').hidden,
+    }));
+    assert(
+      meshState.engine === 'mesh' && meshState.label.includes('Επιφάνεια') && meshState.styleHidden,
+      `3D Surface engine mounts (${meshState.label})`,
+    );
+    assert(await dragCanvas(), '3D Surface mesh renders and rotates on drag');
+    await page.selectOption('#mip-engine-select', 'classic');
+    await page.waitForTimeout(700);
+    const classicState = await page.evaluate(() => ({
+      engine: document.getElementById('mip-engine-select').value,
+      label: document.querySelector('.mip-label').textContent,
+      styleHidden: document.getElementById('mip-style-btn').hidden,
+    }));
+    assert(
+      classicState.engine === 'classic' && !classicState.styleHidden && /3D MIP|3D Όγκος/.test(classicState.label),
+      `3D Classic engine restores (${classicState.label})`,
+    );
     await page.locator('#mip-btn').click();
     await page.waitForFunction(() => !document.body.classList.contains('mip-mode'), null, { timeout: 10000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();
