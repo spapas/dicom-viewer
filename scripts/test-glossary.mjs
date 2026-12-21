@@ -19,7 +19,7 @@ assert.deepEqual(recognized('Upper Extremity 1,00 Br64 S2 ax R'), [
   'AX',
   'R',
 ]);
-assert.deepEqual(recognized('Topogram 0,60 Tr20 cor'), ['TOPOGRAM', 'COR']);
+assert.deepEqual(recognized('Topogram 0,60 Tr20 cor'), ['TOPOGRAM', 'TR20', 'COR']);
 assert.deepEqual(recognized('localizer_sag+cor+tra'), ['LOCALIZER', 'SAG', 'COR', 'TRA']);
 assert.deepEqual(recognized('Cor FSPGR FS HUM'), ['COR', 'FSPGR', 'FS', 'HUM']);
 assert.deepEqual(recognized('t1_tirm_COR'), ['T1', 'TIRM', 'COR']);

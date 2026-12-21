@@ -250,7 +250,13 @@ export const GLOSSARY = [
     keys: ['TOPOGRAM', 'SCOUT'],
     title: 'Topogram / Scout — Τοπογραμμα',
     category: Category.Ct,
-    text: 'Απλή 2D εικόνα τύπου ακτινογραφίας για να σχεδιαστεί το εύρος της CT — όχι για διάγνωση.',
+    text: 'Απλή 2D εικόνα τύπου ακτινογραφίας για να σχεδιαστεί το εύρος της CT — όχι για διάγνωση. Στο «Topogram 0,60 Tr20 cor»: 0,60 = χρόνος περιστροφής (s), Tr20 = φίλτρο ανακατασκευής, cor = στεφανιαία προβολή.',
+  },
+  {
+    keys: ['TR20'],
+    title: 'Tr20 — Kernel τοπογραφίας (CT)',
+    category: Category.Ct,
+    text: 'Φίλτρο/αλγόριθμος ανακατασκευής της τοπογραφίας (scout) σε συστήματα Siemens. Δεν είναι «TR» (Repetition Time) της μαγνητικής — ίδια γράμματα, άλλη έννοια.',
   },
   {
     keys: ['R'],
@@ -344,9 +350,9 @@ export const GLOSSARY = [
   // ----- Παράμετροι -----
   {
     keys: ['TR'],
-    title: 'TR — Repetition Time',
+    title: 'TR — Repetition Time (MR)',
     category: Category.Parameter,
-    text: 'Χρόνος μεταξύ διαδοχικών παλμών διέγερσης (ms). Μικρός TR → T1 στάθμιση· μεγάλος → T2/PD.',
+    text: 'Χρόνος μεταξύ διαδοχικών παλμών διέγερσης (ms). Μικρός TR → T1 στάθμιση· μεγάλος → T2/PD. Προσοχή: στο CT «Topogram 0,60 Tr20» το Tr20 είναι kernel τοπογραφίας, όχι TR.',
   },
   {
     keys: ['TE'],
