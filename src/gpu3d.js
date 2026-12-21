@@ -14,6 +14,13 @@ const MIN_WINDOW_WIDTH = 1;
 const VOLUME_T0 = 0.36;
 const VOLUME_T1 = 0.86;
 const VOLUME_OPACITY = 0.5;
+// MR has arbitrary signal units and most tissue sits near the window low. Its auto
+// volume transfer starts at the window floor (shifted low + T0 = window low), ramps
+// earlier, stays translucent and brightens the base mapping.
+const MR_VOLUME_LOW_SHIFT = 0.3;
+const MR_VOLUME_T0 = 0.3;
+const MR_VOLUME_T1 = 0.85;
+const MR_VOLUME_OPACITY = 0.06;
 const VOLUME_EARLY_EXIT = 0.985;
 const STEP_FACTOR_FINE = 0.8;
 const STEP_FACTOR_PREVIEW = 1.5;
@@ -176,7 +183,7 @@ void main() {
   float tFar = min(min(tmax.x, tmax.y), tmax.z);
   vec3 rgb = vec3(0.0);
   if (tNear <= tFar) {
-    if (uMode < 0.5) {
+    if (uMode > 0.5) {
       // MIP: brightest sample along the ray.
       float best = -1e20;
       for (float t = tNear + uStep * uRayJitter; t <= tFar; t += uStep) {
@@ -268,6 +275,7 @@ export function createGpuView({
   initialStyle = 'volume',
   initialPreset = null,
   initialClip = null,
+  initialProfile = 'ct',
   getMode,
   onWindowChange,
   onStyleChange,
@@ -279,6 +287,7 @@ export function createGpuView({
     return null;
   }
   const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
+  const isCt = initialProfile === 'ct';
   const preferred = coarse ? GRID_PREFERRED_COARSE : GRID_PREFERRED_FINE;
   const budget = coarse ? GRID_BUDGET_COARSE : GRID_BUDGET_FINE;
 
@@ -473,8 +482,11 @@ export function createGpuView({
     const fz = -dir[2] * 0.3 - up[2] * 0.55 - right[2] * 0.55;
     const fl = Math.hypot(fx, fy, fz) || 1;
 
-    // Presets bypass W/L with fixed density range and opacity.
-    const low = preset ? preset.low : windowLevel - windowWidth / 2;
+    // Presets bypass W/L with fixed density range and opacity; MR volume shifts the
+    // base low down so tissue maps brighter while the threshold stays at the window floor.
+    const windowLow = windowLevel - windowWidth / 2;
+    const shiftLow = !preset && !isCt && style === 'volume';
+    const low = preset ? preset.low : shiftLow ? windowLow - MR_VOLUME_LOW_SHIFT * windowWidth : windowLow;
     const width = Math.max(MIN_WINDOW_WIDTH, preset ? preset.high - preset.low : windowWidth);
     const half = [physW / 2, physH / 2, physD / 2];
     const clipMax = [...half];
@@ -499,9 +511,9 @@ export function createGpuView({
     gl.uniform1f(u.uInvert, inverted ? 1 : 0);
     gl.uniform1f(u.uMode, style === 'mip' ? 1 : 0);
     gl.uniform1f(u.uStep, preview ? step * STEP_FACTOR_PREVIEW : step);
-    gl.uniform1f(u.uT0, preset ? 0 : VOLUME_T0);
-    gl.uniform1f(u.uT1, preset ? 1 : VOLUME_T1);
-    gl.uniform1f(u.uOpacity, preset?.opacity ?? VOLUME_OPACITY);
+    gl.uniform1f(u.uT0, preset ? 0 : isCt ? VOLUME_T0 : MR_VOLUME_T0);
+    gl.uniform1f(u.uT1, preset ? 1 : isCt ? VOLUME_T1 : MR_VOLUME_T1);
+    gl.uniform1f(u.uOpacity, preset?.opacity ?? (isCt ? VOLUME_OPACITY : MR_VOLUME_OPACITY));
     gl.uniform1f(u.uEarlyExit, VOLUME_EARLY_EXIT);
 
     const samples = preview ? 1 : (coarse ? SAMPLES_COARSE : SAMPLES_FINE);

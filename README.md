@@ -32,6 +32,7 @@ Files stay on your device — nothing is uploaded anywhere.
 - Automatic junk filtering: installers, documents, `DICOMDIR`, `__MACOSX`, non-DICOM files inside CD exports are skipped.
 - Duplicate instances (`SOPInstanceUID`) are dropped, so duplicate discs or zips do not double slices.
 - Multi-frame instances and compressed transfer syntaxes (JPEG Lossless, JPEG-LS, JPEG 2000, JPEG XL, RLE, HTJ2K via Cornerstone codecs).
+- Mixed pixel types inside one series (e.g. edge slices decoded compactly as 8-bit in a 16-bit MR series) are widened automatically when the 3D volume is assembled, so no slice is truncated.
 
 ### Series browsing
 - **Thumbnail sidebar** (desktop) / **bottom filmstrip** (phones ≤760px) with a real preview of every series.
@@ -70,9 +71,9 @@ Files stay on your device — nothing is uploaded anywhere.
 - **Three selectable engines** from a dropdown inside the 3D view (choice saved on the device; unsupported engines fall back to Classic):
   - **Classic** — in-house CPU ray marcher; works on any device.
   - **GPU** — WebGL2 ray marcher uploading the volume as a half-float 3D texture. The grid is **adaptive**: up to the full 512×512 in-plane grid on desktop (96 MB budget) and 256 on phones (24 MB budget), limited by `MAX_3D_TEXTURE_SIZE`, with automatic step-down to smaller grids if an upload fails. Rendered in device pixels with half-resolution preview while dragging/spinning and full-resolution refinement when idle. Final frames use **anti-aliasing**: 2 (mobile) or 4 (desktop) rotated-grid subpixel passes with per-sample ray jitter accumulated offscreen, which also removes ray-march banding. Volume style adds soft opacity ramp, key/fill lights, soft ambient occlusion (density probes toward the key light for self-shadowing), specular highlight, depth cueing and a warm tint for dense tissue.
-  - **Surface** — marching-tetrahedra iso-surface on a finer 96³ (76³ mobile) grid with welded indexed vertices, voxel-cluster decimation for heavy meshes, Taubin smoothing (removes staircase facets without shrinking) and outward-oriented smooth normals; follows the window or preset as threshold, lightly bone-tinted.
-- **Volume** style (shaded opacity rendering with gradient shading) for CT, **MIP** style (maximum intensity projection) for MR / toggle (Classic & GPU).
-- **Transfer presets (CT)**: top-right dropdown **Auto** (follows W/L), **Bone**, **Soft tissue**, **Lung**, **Vessels** — each with its own HU range and opacity, applied across all three engines (Surface uses the preset to pick its iso-threshold).
+  - **Surface** — marching-tetrahedra iso-surface on a finer 96³ (76³ mobile) grid with welded indexed vertices, small-island removal (MR air noise), voxel-cluster decimation for heavy meshes, Taubin smoothing (removes staircase facets without shrinking) and outward-oriented smooth normals; Volume box is centred correctly in the viewport; follows the window or preset as threshold, lightly bone-tinted.
+- **Volume** style (shaded opacity rendering with gradient shading) is the default for both CT and MR; **MIP** style (maximum intensity projection) stays one tap away (Classic & GPU). MR uses its own translucent transfer (threshold at the window floor, boosted base mapping) since MR signal has no HU scale.
+- **Transfer presets**: top-right dropdown, modality-aware. **CT**: **Auto** (follows W/L), **Bone**, **Soft tissue**, **Lung**, **Vessels** — absolute HU ranges with their own opacity. **MR**: **Auto**, **Soft tissue**, **Bright** — expressed as fractions of the series display window so they adapt to every MR series. Applied across all three engines (Surface uses the preset to pick its iso-threshold).
 - **Clip plane**: **✂** button in the right button column opens a panel with an axis button (**X / Y / Z**) and a cut slider (0–95%) that slices away one side of the volume so you can look inside; works on Classic, GPU and Surface.
 - Drag to rotate, pinch to zoom + pan, wheel and +/− buttons to zoom, reset button, **auto-rotate** toggle.
 - Progressive quality: fast low-resolution while interacting, full-resolution refinement when idle (Classic).

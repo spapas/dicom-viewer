@@ -13,6 +13,12 @@ const REFINE_DELAY_MS = 150;
 const VOLUME_T0 = 0.36;
 const VOLUME_T1 = 0.86;
 const VOLUME_OPACITY = 0.42;
+// MR auto volume transfer: shifted low + T0 lands the threshold on the window floor,
+// ramps early, stays translucent and maps tissue brighter (see gpu3d.js).
+const MR_VOLUME_LOW_SHIFT = 0.3;
+const MR_VOLUME_T0 = 0.3;
+const MR_VOLUME_T1 = 0.85;
+const MR_VOLUME_OPACITY = 0.06;
 const VOLUME_EARLY_EXIT = 0.97;
 const ROTATE_STEP_YAW = 0.12;
 const SPIN_SPEED = 0.55; // radians per second
@@ -105,6 +111,7 @@ export function createMipView({
   initialStyle = 'volume',
   initialPreset = null,
   initialClip = null,
+  initialProfile = 'ct',
   getMode,
   onWindowChange,
   onStyleChange,
@@ -112,6 +119,7 @@ export function createMipView({
 }) {
   const canvas = root.querySelector('canvas');
   const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
+  const isCt = initialProfile === 'ct';
   const outSize = coarse ? OUT_FINE_COARSE : OUT_FINE_FINE;
   const interactiveSize = Math.max(64, Math.round(outSize * 0.48));
   const vol = downsampleVolume(volume, coarse ? MAX_DIM_COARSE : MAX_DIM_FINE);
@@ -241,9 +249,10 @@ export function createMipView({
     const span = Math.max(MIN_WINDOW_WIDTH, preset ? preset.high - preset.low : windowWidth);
     const gain = 1 / span;
     const low = preset ? preset.low : windowLevel - windowWidth / 2;
-    const t0 = preset ? 0 : VOLUME_T0;
-    const t1 = preset ? 1 : VOLUME_T1;
-    const opacity = preset?.opacity ?? VOLUME_OPACITY;
+    const t0 = preset ? 0 : isCt ? VOLUME_T0 : MR_VOLUME_T0;
+    const t1 = preset ? 1 : isCt ? VOLUME_T1 : MR_VOLUME_T1;
+    const opacity = preset?.opacity ?? (isCt ? VOLUME_OPACITY : MR_VOLUME_OPACITY);
+    const volLow = !preset && !isCt && style === 'volume' ? low - MR_VOLUME_LOW_SHIFT * windowWidth : low;
     const clipMax = [physW, physH, physD];
     clipMax[clipAxis] = bounds[clipAxis] * (1 - clipCut);
     // Fit the projected volume box to the view so the anatomy fills the screen.
@@ -328,7 +337,7 @@ export function createMipView({
               gray = clamp((best - low) * gain * 255, 0, 255);
             }
           } else {
-            const threshold = low + t0 * span;
+            const threshold = volLow + t0 * span;
             const range = Math.max(1, (t1 - t0) * span);
             let accR = 0;
             let accA = 0;
@@ -342,8 +351,8 @@ export function createMipView({
                   const val = trilinear(cx, cy, cz);
                   if (val >= threshold) {
                     const s = clamp((val - threshold) / range, 0, 1);
-                    // Presets use a smoothstep ramp like the GPU engine to cut low-density noise.
-                    const alpha = (preset ? s * s * (3 - 2 * s) : s) * opacity;
+                    // Presets and MR use a smoothstep ramp like the GPU engine to cut low-signal noise.
+                    const alpha = (preset || !isCt ? s * s * (3 - 2 * s) : s) * opacity;
                     if (alpha > 0.002) {
                       const gi = (iz * rows + iy) * cols + ix;
                       let nx = grads[gi * 3];
@@ -356,7 +365,7 @@ export function createMipView({
                       nz = -nz / nLen;
                       const lambert = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2]);
                       const shade = 0.28 + 0.72 * lambert;
-                      const base = clamp((val - low) * gain * 255, 0, 255);
+                      const base = clamp((val - volLow) * gain * 255, 0, 255);
                       accR += (1 - accA) * alpha * base * shade;
                       accA += (1 - accA) * alpha;
                       if (accA >= VOLUME_EARLY_EXIT) {

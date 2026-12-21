@@ -84,12 +84,58 @@ function anatomyLabel(normal) {
   return { short: 'AX', oblique };
 }
 
+// Typed-array kinds a volume buffer may use. Slices in one series can arrive with
+// different concrete types (e.g. an empty edge slice decoded compactly as Uint8Array),
+// so the buffer widens instead of truncating later slices.
+const PIXEL_KINDS = {
+  u8: { ctor: Uint8Array, bits: 8, signed: false, float: false },
+  i8: { ctor: Int8Array, bits: 8, signed: true, float: false },
+  u16: { ctor: Uint16Array, bits: 16, signed: false, float: false },
+  i16: { ctor: Int16Array, bits: 16, signed: true, float: false },
+  u32: { ctor: Uint32Array, bits: 32, signed: false, float: false },
+  i32: { ctor: Int32Array, bits: 32, signed: true, float: false },
+  f32: { ctor: Float32Array, bits: 32, signed: true, float: true },
+};
+const PIXEL_KINDS_BY_CTOR = new Map([
+  [Uint8Array, PIXEL_KINDS.u8],
+  [Uint8ClampedArray, PIXEL_KINDS.u8],
+  [Int8Array, PIXEL_KINDS.i8],
+  [Uint16Array, PIXEL_KINDS.u16],
+  [Int16Array, PIXEL_KINDS.i16],
+  [Uint32Array, PIXEL_KINDS.u32],
+  [Int32Array, PIXEL_KINDS.i32],
+  [Float32Array, PIXEL_KINDS.f32],
+  [Float64Array, PIXEL_KINDS.f32],
+]);
+
+function pixelKindFor(ctor) {
+  return PIXEL_KINDS_BY_CTOR.get(ctor) ?? PIXEL_KINDS.f32;
+}
+
+function mergePixelKinds(a, b) {
+  if (a === b) {
+    return a;
+  }
+  if (a.float || b.float) {
+    return PIXEL_KINDS.f32;
+  }
+  if (a.signed === b.signed) {
+    return a.bits >= b.bits ? a : b;
+  }
+  const signed = a.signed ? a : b;
+  const unsigned = a.signed ? b : a;
+  if (signed.bits > unsigned.bits) {
+    return signed;
+  }
+  return signed.bits >= 32 ? PIXEL_KINDS.f32 : signed.bits === 8 ? PIXEL_KINDS.i16 : PIXEL_KINDS.i32;
+}
+
 // Load every slice and copy pixel data (already modality-scaled) into one typed volume.
 export async function loadVolume(series, { onProgress, isCancelled } = {}) {
   const geom = seriesGeometry(series);
   const total = geom.cols * geom.rows * geom.slices;
   let data = null;
-  let scaleEach = false;
+  let kind = null;
 
   for (let i = 0; i < geom.slices; i++) {
     if (isCancelled?.()) {
@@ -108,21 +154,26 @@ export async function loadVolume(series, { onProgress, isCancelled } = {}) {
       throw new Error('inconsistent-slice');
     }
 
+    const preScaled = image.preScale?.scaled === true;
+    const slope = image.slope ?? 1;
+    const intercept = image.intercept ?? 0;
+    const scaleEach = !preScaled && (slope !== 1 || intercept !== 0);
+    const sliceKind = scaleEach ? PIXEL_KINDS.f32 : pixelKindFor(pixels.constructor);
+
     if (!data) {
-      const preScaled = image.preScale?.scaled === true;
-      const slope = image.slope ?? 1;
-      const intercept = image.intercept ?? 0;
-      scaleEach = !preScaled && (slope !== 1 || intercept !== 0);
-      // Keep the compact integer type when possible (512x512xN float would be heavy on phones).
-      const compactTypes = [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array];
-      const Ctor = pixels.constructor;
-      data = !scaleEach && compactTypes.includes(Ctor) ? new Ctor(total) : new Float32Array(total);
+      data = new sliceKind.ctor(total);
+      kind = sliceKind;
+    } else if (sliceKind !== kind) {
+      // Widen once to hold both slice types without truncating values.
+      const merged = mergePixelKinds(kind, sliceKind);
+      const widened = new merged.ctor(total);
+      widened.set(data);
+      data = widened;
+      kind = merged;
     }
 
     const offset = i * geom.cols * geom.rows;
     if (scaleEach) {
-      const slope = image.slope ?? 1;
-      const intercept = image.intercept ?? 0;
       for (let p = 0; p < pixels.length; p++) {
         data[offset + p] = pixels[p] * slope + intercept;
       }

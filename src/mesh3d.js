@@ -3,7 +3,9 @@ const MAX_DIM_FINE = 96;
 const MAX_DIM_COARSE = 76;
 const MIN_WINDOW_WIDTH = 1;
 const MESH_T0 = 0.48;
+const MESH_MR_T0 = 0.22;
 const MESH_PRESET_T0 = 0.22;
+const COMPONENT_MIN_SHARE = 0.02;
 const ROTATE_SENSITIVITY = 0.009;
 const MAX_PITCH = 1.45;
 const SPIN_SPEED = 0.55;
@@ -165,6 +167,57 @@ function clusterMesh(positions, indices, spacing) {
   return { positions: newPositions, indices: new Uint32Array(newIndices) };
 }
 
+// Drop tiny disconnected surface islands (air noise in MR) using union-find on triangles.
+function filterSmallComponents(positions, indices, minShare) {
+  const n = positions.length / 3;
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    parent[i] = i;
+  }
+  const find = (x) => {
+    let root = x;
+    while (parent[root] !== root) {
+      root = parent[root];
+    }
+    while (parent[x] !== root) {
+      const next = parent[x];
+      parent[x] = root;
+      x = next;
+    }
+    return root;
+  };
+  const union = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      parent[rb] = ra;
+    }
+  };
+  for (let t = 0; t < indices.length; t += 3) {
+    union(indices[t], indices[t + 1]);
+    union(indices[t + 1], indices[t + 2]);
+  }
+  const counts = new Map();
+  for (let t = 0; t < indices.length; t += 3) {
+    const root = find(indices[t]);
+    counts.set(root, (counts.get(root) ?? 0) + 1);
+  }
+  let maxCount = 0;
+  for (const count of counts.values()) {
+    if (count > maxCount) {
+      maxCount = count;
+    }
+  }
+  const minTris = Math.max(12, Math.floor(maxCount * minShare));
+  const kept = [];
+  for (let t = 0; t < indices.length; t += 3) {
+    if ((counts.get(find(indices[t])) ?? 0) >= minTris) {
+      kept.push(indices[t], indices[t + 1], indices[t + 2]);
+    }
+  }
+  return new Uint32Array(kept);
+}
+
 // Taubin (lambda/mu) smoothing: removes staircase facets without shrinking the bone.
 function taubinSmooth(positions, indices, passes) {
   const n = positions.length / 3;
@@ -205,7 +258,7 @@ function taubinSmooth(positions, indices, passes) {
 const VERT_SRC = `
 attribute vec3 aPos;
 attribute vec3 aNormal;
-uniform vec3 uRight, uUp, uDir;
+uniform vec3 uRight, uUp, uDir, uHalfBox;
 uniform vec2 uScale; // x=zoom/(viewHalf*aspect), y=zoom/viewHalf
 uniform vec2 uPanNdc;
 uniform float uRadius;
@@ -213,9 +266,10 @@ varying vec3 vNormal;
 varying vec3 vObjPos;
 void main() {
   vObjPos = aPos;
-  float x = dot(aPos, uRight);
-  float y = dot(aPos, uUp);
-  float z = dot(aPos, uDir);
+  vec3 rel = aPos - uHalfBox;
+  float x = dot(rel, uRight);
+  float y = dot(rel, uUp);
+  float z = dot(rel, uDir);
   gl_Position = vec4(x * uScale.x + uPanNdc.x, y * uScale.y + uPanNdc.y, 0.5 + 0.45 * (z / uRadius), 1.0);
   vNormal = vec3(dot(aNormal, uRight), dot(aNormal, uUp), dot(aNormal, uDir));
 }`;
@@ -247,6 +301,7 @@ export function createMesh3dView({
   invert = false,
   initialPreset = null,
   initialClip = null,
+  initialProfile = 'ct',
   getMode,
   onWindowChange,
   onSpinChange,
@@ -257,6 +312,7 @@ export function createMesh3dView({
     return null;
   }
   const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
+  const isCt = initialProfile === 'ct';
   const field = buildField(volume, coarse ? MAX_DIM_COARSE : MAX_DIM_FINE);
 
   function compile(type, src) {
@@ -296,6 +352,7 @@ export function createMesh3dView({
     light: gl.getUniformLocation(program, 'uLight'),
     clipNormal: gl.getUniformLocation(program, 'uClipNormal'),
     clipOffset: gl.getUniformLocation(program, 'uClipOffset'),
+    halfBox: gl.getUniformLocation(program, 'uHalfBox'),
   };
   const posBuf = gl.createBuffer();
   const normBuf = gl.createBuffer();
@@ -335,7 +392,7 @@ export function createMesh3dView({
     if (preset) {
       return preset.low + MESH_PRESET_T0 * (preset.high - preset.low);
     }
-    return windowLevel - windowWidth / 2 + MESH_T0 * windowWidth;
+    return windowLevel - windowWidth / 2 + (isCt ? MESH_T0 : MESH_MR_T0) * windowWidth;
   }
 
   // Trilinear lookup of the precomputed gradient field keeps shading smooth across voxels.
@@ -492,8 +549,10 @@ export function createMesh3dView({
 
     let positions = new Float32Array(rawPos);
     let indices = new Uint32Array(rawIdx);
+    // Drop air-noise specks before decimating/smoothing so they neither render nor export.
+    indices = filterSmallComponents(positions, indices, COMPONENT_MIN_SHARE);
     // Heavy meshes are decimated by voxel-aligned vertex clustering first, then smoothed.
-    if (triCount > DECIMATE_ABOVE) {
+    if (indices.length / 3 > DECIMATE_ABOVE) {
       const clustered = clusterMesh(positions, indices, [sx, sy, sz]);
       positions = clustered.positions;
       indices = clustered.indices;
@@ -629,6 +688,7 @@ export function createMesh3dView({
     const span = Math.max(MIN_WINDOW_WIDTH, preset ? preset.high - preset.low : windowWidth);
     const base = clamp(0.55 + ((thresholdNow() - low) / span) * 0.45, 0.3, 1);
     const bounds = [physW, physH, physD];
+    const halfBox = [physW / 2, physH / 2, physD / 2];
     const clipNormal = [0, 0, 0];
     clipNormal[clipAxis] = 1;
 
@@ -636,6 +696,7 @@ export function createMesh3dView({
     gl.uniform3f(loc.right, right[0], right[1], right[2]);
     gl.uniform3f(loc.up, up[0], up[1], up[2]);
     gl.uniform3f(loc.dir, dir[0], dir[1], dir[2]);
+    gl.uniform3f(loc.halfBox, halfBox[0], halfBox[1], halfBox[2]);
     gl.uniform2f(loc.scale, scaleX, scaleY);
     gl.uniform2f(loc.pan, panNdc[0], panNdc[1]);
     gl.uniform1f(loc.radius, radius);

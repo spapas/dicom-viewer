@@ -39,7 +39,13 @@ const MIP_PRESETS = {
   lung: { low: -950, high: -300, opacity: 0.3 },
   angio: { low: 130, high: 650, opacity: 0.6 },
 };
+// MR signal is arbitrary, so MR presets are fractions of the series display window.
+const MR_PRESETS = {
+  soft: { low: 0.05, high: 0.55, opacity: 0.07 },
+  bright: { low: 0.4, high: 0.95, opacity: 0.12 },
+};
 const MIP_PRESET_IDS = ['auto', ...Object.keys(MIP_PRESETS)];
+const MR_PRESET_IDS = ['auto', ...Object.keys(MR_PRESETS)];
 const CLIP_AXIS_LABELS = ['X', 'Y', 'Z'];
 const CLIP_MAX_PERCENT = 95;
 const SPIN_VIDEO_MS = 3600;
@@ -1668,6 +1674,10 @@ function applyLanguage() {
   }
   state.mpr?.refreshLabels?.();
   updateMipLabel();
+  if (state.mip) {
+    fillMipPresetOptions();
+    els.mipPresetSelect.value = state.mipPreset;
+  }
   if (!els.sheet.hidden) {
     closeSheet();
   }
@@ -1821,18 +1831,61 @@ function resetMipCanvas() {
 
 /* ---------- 3D presets & clip plane ---------- */
 
-// Presets are absolute CT Hounsfield ranges, so they only apply to CT series.
+function currentSeriesIsCt() {
+  return (state.seriesList[state.activeSeries]?.modality || '').toUpperCase() === 'CT';
+}
+
+function currentMipPresetIds() {
+  return currentSeriesIsCt() ? MIP_PRESET_IDS : MR_PRESET_IDS;
+}
+
+// CT presets are absolute Hounsfield ranges; MR presets resolve against the display window.
 function resolveMipPreset() {
-  const series = state.seriesList[state.activeSeries];
-  if ((series?.modality || '').toUpperCase() !== 'CT') {
+  if (state.mipPreset === 'auto') {
     return null;
   }
-  return state.mipPreset !== 'auto' ? MIP_PRESETS[state.mipPreset] ?? null : null;
+  if (currentSeriesIsCt()) {
+    return MIP_PRESETS[state.mipPreset] ?? null;
+  }
+  const relative = MR_PRESETS[state.mipPreset];
+  if (!relative) {
+    return null;
+  }
+  const series = state.seriesList[state.activeSeries];
+  const base = series?._defaultWindow ?? state.mipDefaultWindow ?? state.mipWindow ?? { width: 400, level: 40 };
+  const low = base.level - base.width / 2;
+  return {
+    low: low + relative.low * base.width,
+    high: low + relative.high * base.width,
+    opacity: relative.opacity,
+  };
+}
+
+function fillMipPresetOptions() {
+  const modality = (state.seriesList[state.activeSeries]?.modality || '').toUpperCase();
+  const mode = modality === 'CT' ? 'ct' : 'mr';
+  const select = els.mipPresetSelect;
+  if (select.dataset.mode === mode && select.dataset.lang === getLang()) {
+    return;
+  }
+  select.dataset.mode = mode;
+  select.dataset.lang = getLang();
+  select.replaceChildren();
+  for (const id of mode === 'ct' ? MIP_PRESET_IDS : MR_PRESET_IDS) {
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = t(`mip.preset.${id}`);
+    select.append(option);
+  }
 }
 
 function syncMipTools() {
-  const isCt = (state.seriesList[state.activeSeries]?.modality || '').toUpperCase() === 'CT';
-  els.mipPresetSelect.hidden = !isCt;
+  const modality = (state.seriesList[state.activeSeries]?.modality || '').toUpperCase();
+  els.mipPresetSelect.hidden = modality !== 'CT' && modality !== 'MR';
+  fillMipPresetOptions();
+  if (!currentMipPresetIds().includes(state.mipPreset)) {
+    state.mipPreset = 'auto';
+  }
   els.mipPresetSelect.value = state.mipPreset;
   const cut = Math.round(state.mipClip.cut * 100);
   els.mipClipRange.value = String(cut);
@@ -1899,6 +1952,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
   };
   const initialPreset = resolveMipPreset();
   const initialClip = { ...state.mipClip };
+  const initialProfile = currentSeriesIsCt() ? 'ct' : 'mr';
   if (engine === 'gpu') {
     return createGpuView({
       root: els.mipView,
@@ -1908,6 +1962,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       initialStyle: style,
       initialPreset,
       initialClip,
+      initialProfile,
       ...callbacks,
     });
   }
@@ -1919,6 +1974,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       invert,
       initialPreset,
       initialClip,
+      initialProfile,
       getMode: callbacks.getMode,
       onWindowChange: callbacks.onWindowChange,
       onSpinChange: callbacks.onSpinChange,
@@ -1932,6 +1988,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
     initialStyle: style,
     initialPreset,
     initialClip,
+    initialProfile,
     ...callbacks,
   });
 }
@@ -2038,7 +2095,8 @@ function enterMip() {
       state.mipVolume = volume;
       state.mipWindow = { ...initialWindow };
       state.mipInvert = state.inverted;
-      state.mipStyle = (series.modality || '').toUpperCase() === 'CT' ? 'volume' : 'mip';
+      // Volume rendering works for both CT and MR; MIP stays one tap away.
+      state.mipStyle = 'volume';
       resetMipTools();
       els.mipView.hidden = false;
       document.body.classList.add('mip-mode');
@@ -3523,7 +3581,7 @@ function bindUi() {
   });
   els.mipPresetSelect.addEventListener('change', () => {
     const next = els.mipPresetSelect.value;
-    state.mipPreset = MIP_PRESET_IDS.includes(next) ? next : 'auto';
+    state.mipPreset = currentMipPresetIds().includes(next) ? next : 'auto';
     state.mip?.setPreset?.(resolveMipPreset());
   });
   els.mipClipBtn.addEventListener('click', () => {
