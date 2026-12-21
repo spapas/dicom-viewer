@@ -1,6 +1,12 @@
 // WebGL2 GPU ray-marcher for the 3D view (Volume + MIP styles).
-const MAX_DIM_FINE = 288;
-const MAX_DIM_COARSE = 208;
+// Grid limits are picked adaptively from the GPU texture size, device memory and
+// a byte budget; upload failures step down to the next smaller grid.
+const GRID_CANDIDATES = [512, 384, 320, 256, 208, 160, 128, 96];
+const GRID_PREFERRED_FINE = 512;
+const GRID_PREFERRED_COARSE = 256;
+const GRID_BUDGET_FINE = 96 * 1024 * 1024;
+const GRID_BUDGET_COARSE = 24 * 1024 * 1024;
+const BYTES_PER_VOXEL = 2;
 const MAX_SLICES = 220;
 const ROTATE_SENSITIVITY = 0.009;
 const MAX_PITCH = 1.45;
@@ -15,6 +21,20 @@ const MAX_STEPS = 420;
 const INTERACTIVE_SCALE = 0.5;
 const MIN_FINAL_SCALE = 1.25;
 const MAX_RENDER_DPR = 2;
+// Anti-aliasing: rotated-grid subpixel offsets + per-sample ray jitter on final frames.
+const SAMPLES_FINE = 4;
+const SAMPLES_COARSE = 2;
+const AA_OFFSETS_4 = [
+  [-0.375, -0.125],
+  [0.125, -0.375],
+  [0.375, 0.125],
+  [-0.125, 0.375],
+];
+const AA_OFFSETS_2 = [
+  [-0.25, -0.25],
+  [0.25, 0.25],
+];
+const GOLDEN_RATIO = 0.61803398875;
 const ROTATE_STEP_YAW = 0.12;
 const SPIN_SPEED = 0.55;
 const REFINE_DELAY_MS = 140;
@@ -48,14 +68,22 @@ function toHalf(value) {
   return bits;
 }
 
-function downsample(volume, maxDim) {
+function gridDims(volume, maxDim) {
   const factorXY = Math.max(1, Math.ceil(Math.max(volume.cols, volume.rows) / maxDim));
   const binnedXY = Math.max(volume.spacingX, volume.spacingY) * factorXY;
   let factorZ = Math.max(1, Math.round(volume.spacingZ / binnedXY));
   factorZ = Math.max(factorZ, Math.ceil(volume.slices / MAX_SLICES));
-  const cols = Math.ceil(volume.cols / factorXY);
-  const rows = Math.ceil(volume.rows / factorXY);
-  const slices = Math.ceil(volume.slices / factorZ);
+  return {
+    factorXY,
+    factorZ,
+    cols: Math.ceil(volume.cols / factorXY),
+    rows: Math.ceil(volume.rows / factorXY),
+    slices: Math.ceil(volume.slices / factorZ),
+  };
+}
+
+function downsample(volume, maxDim) {
+  const { factorXY, factorZ, cols, rows, slices } = gridDims(volume, maxDim);
   const data = new Float32Array(cols * rows * slices);
   const src = volume.data;
   const srcCols = volume.cols;
@@ -118,9 +146,9 @@ uniform sampler3D uVol;
 uniform vec2 uRes;
 uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight, uLight2;
 uniform vec3 uHalfBox, uClipMax;
-uniform vec2 uPan;
+uniform vec2 uPan, uJitter;
 uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
-uniform float uT0, uT1, uOpacity, uEarlyExit;
+uniform float uT0, uT1, uOpacity, uEarlyExit, uRayJitter, uSampleScale;
 
 // Rays live in a box centered on the origin; the 3D texture expects 0..1 coordinates.
 vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing) + 0.5; }
@@ -134,7 +162,7 @@ vec3 gradient(vec3 rel) {
 }
 
 void main() {
-  vec2 px = gl_FragCoord.xy - 0.5 * uRes;
+  vec2 px = gl_FragCoord.xy - 0.5 * uRes + uJitter;
   vec2 p = px * uWorldPerPix + uPan;
   vec3 ro = uRight * p.x + uUp * p.y;
 
@@ -151,7 +179,7 @@ void main() {
     if (uMode < 0.5) {
       // MIP: brightest sample along the ray.
       float best = -1e20;
-      for (float t = tNear; t <= tFar; t += uStep) {
+      for (float t = tNear + uStep * uRayJitter; t <= tFar; t += uStep) {
         float v = texture(uVol, samplePos(ro + uDir * t)).r;
         if (v > best) best = v;
       }
@@ -167,7 +195,7 @@ void main() {
       vec3 halfVec = normalize(keyDir - uDir);
       vec3 acc = vec3(0.0);
       float accA = 0.0;
-      for (float t = tNear; t <= tFar; t += uStep) {
+      for (float t = tNear + uStep * uRayJitter; t <= tFar; t += uStep) {
         vec3 rel = ro + uDir * t;
         float val = texture(uVol, samplePos(rel)).r;
         if (val >= threshold) {
@@ -200,8 +228,37 @@ void main() {
     }
     if (uInvert > 0.5) rgb = 255.0 - rgb;
   }
-  outColor = vec4(rgb / 255.0, 1.0);
+  outColor = vec4(rgb / 255.0 * uSampleScale, uSampleScale);
 }`;
+
+// Fullscreen copy used to resolve the accumulation buffer to the canvas.
+const BLIT_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+out vec4 outColor;
+void main() {
+  outColor = texture(uTex, gl_FragCoord.xy / vec2(textureSize(uTex, 0)));
+}`;
+
+function linkProgram(gl, fragmentSource) {
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(`shader: ${gl.getShaderInfoLog(sh)}`);
+    }
+    return sh;
+  };
+  const program = gl.createProgram();
+  gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX_SHADER));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(program) || 'link failed');
+  }
+  return program;
+}
 
 export function createGpuView({
   root,
@@ -222,56 +279,77 @@ export function createGpuView({
     return null;
   }
   const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
-  const vol = downsample(volume, coarse ? MAX_DIM_COARSE : MAX_DIM_FINE);
+  const preferred = coarse ? GRID_PREFERRED_COARSE : GRID_PREFERRED_FINE;
+  const budget = coarse ? GRID_BUDGET_COARSE : GRID_BUDGET_FINE;
 
-  function compile(type, src) {
-    const sh = gl.createShader(type);
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      throw new Error(`shader: ${gl.getShaderInfoLog(sh)}`);
-    }
-    return sh;
-  }
   let program;
+  let blitProgram;
   try {
-    program = gl.createProgram();
-    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX_SHADER));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG_BODY));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(program) || 'link failed');
-    }
+    program = linkProgram(gl, FRAG_BODY);
+    blitProgram = linkProgram(gl, BLIT_FRAG);
   } catch (error) {
     console.warn('GPU 3D unavailable:', error);
     return null;
   }
   gl.useProgram(program);
-
-  const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_3D, texture);
-  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
   gl.getExtension('OES_texture_float_linear');
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
-  gl.texImage3D(
-    gl.TEXTURE_3D,
-    0,
-    gl.R16F,
-    vol.cols,
-    vol.rows,
-    vol.slices,
-    0,
-    gl.RED,
-    gl.HALF_FLOAT,
-    vol.half,
-  );
-  const uploadError = gl.getError();
-  if (uploadError !== gl.NO_ERROR) {
-    console.warn('GPU 3D: 3D texture upload failed', uploadError, vol.cols, vol.rows, vol.slices);
+
+  function uploadVolume(candidate) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.texImage3D(
+      gl.TEXTURE_3D,
+      0,
+      gl.R16F,
+      candidate.cols,
+      candidate.rows,
+      candidate.slices,
+      0,
+      gl.RED,
+      gl.HALF_FLOAT,
+      candidate.half,
+    );
+    if (gl.getError() !== gl.NO_ERROR) {
+      gl.deleteTexture(tex);
+      return null;
+    }
+    return tex;
+  }
+
+  // Largest grid that fits the GPU texture limit and memory budget; step down on upload errors.
+  const maxTex = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) || 0;
+  const candidates = GRID_CANDIDATES.filter((maxDim) => {
+    if (maxDim > preferred) {
+      return false;
+    }
+    const dims = gridDims(volume, maxDim);
+    const voxels = dims.cols * dims.rows * dims.slices;
+    return Math.max(dims.cols, dims.rows, dims.slices) <= maxTex && voxels * BYTES_PER_VOXEL <= budget;
+  });
+  const smallest = GRID_CANDIDATES[GRID_CANDIDATES.length - 1];
+  if (!candidates.includes(smallest)) {
+    candidates.push(smallest);
+  }
+  let vol = null;
+  let texture = null;
+  for (const maxDim of candidates) {
+    const candidate = downsample(volume, maxDim);
+    const tex = uploadVolume(candidate);
+    if (tex) {
+      vol = candidate;
+      texture = tex;
+      break;
+    }
+    console.warn('GPU 3D: 3D texture upload failed', candidate.cols, candidate.rows, candidate.slices);
+  }
+  if (!vol) {
     return null;
   }
 
@@ -281,9 +359,11 @@ export function createGpuView({
   const loc = gl.getAttribLocation(program, 'aPos');
   gl.enableVertexAttribArray(loc);
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const blitLoc = gl.getAttribLocation(blitProgram, 'aPos');
+  const blitTex = gl.getUniformLocation(blitProgram, 'uTex');
 
   const u = {};
-  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit']) {
+  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uJitter', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit', 'uRayJitter', 'uSampleScale']) {
     u[name] = gl.getUniformLocation(program, name);
   }
 
@@ -309,6 +389,33 @@ export function createGpuView({
   let destroyed = false;
   const pointers = new Map();
   let drag = null;
+  let accumFbo = null;
+  let accumTex = null;
+  let accumW = 0;
+  let accumH = 0;
+
+  function ensureAccum(w, h) {
+    if (accumFbo && accumW === w && accumH === h) {
+      return;
+    }
+    if (accumFbo) {
+      gl.deleteFramebuffer(accumFbo);
+      gl.deleteTexture(accumTex);
+    }
+    accumTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, accumTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    accumFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, accumFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, accumTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    accumW = w;
+    accumH = h;
+  }
 
   const physW = vol.cols * vol.spacingX;
   const physH = vol.rows * vol.spacingY;
@@ -396,8 +503,45 @@ export function createGpuView({
     gl.uniform1f(u.uT1, preset ? 1 : VOLUME_T1);
     gl.uniform1f(u.uOpacity, preset?.opacity ?? VOLUME_OPACITY);
     gl.uniform1f(u.uEarlyExit, VOLUME_EARLY_EXIT);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const samples = preview ? 1 : (coarse ? SAMPLES_COARSE : SAMPLES_FINE);
+    if (samples <= 1) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.BLEND);
+      gl.uniform2f(u.uJitter, 0, 0);
+      gl.uniform1f(u.uRayJitter, 0);
+      gl.uniform1f(u.uSampleScale, 1);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      return;
+    }
+
+    // Anti-aliasing: accumulate jittered subpixel passes offscreen, then resolve to canvas.
+    ensureAccum(pixelW, pixelH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, accumFbo);
+    gl.viewport(0, 0, pixelW, pixelH);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.uniform1f(u.uSampleScale, 1 / samples);
+    const offsets = samples >= 4 ? AA_OFFSETS_4 : AA_OFFSETS_2;
+    for (let s = 0; s < samples; s++) {
+      const offset = offsets[s % offsets.length];
+      gl.uniform2f(u.uJitter, offset[0], offset[1]);
+      gl.uniform1f(u.uRayJitter, (s * GOLDEN_RATIO) % 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, pixelW, pixelH);
+    gl.useProgram(blitProgram);
+    gl.bindTexture(gl.TEXTURE_2D, accumTex);
+    gl.uniform1i(blitTex, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(blitLoc);
+    gl.vertexAttribPointer(blitLoc, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -643,6 +787,13 @@ export function createGpuView({
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('wheel', onWheel);
+      if (accumFbo) {
+        gl.deleteFramebuffer(accumFbo);
+        gl.deleteTexture(accumTex);
+      }
+      gl.deleteTexture(texture);
+      gl.deleteProgram(program);
+      gl.deleteProgram(blitProgram);
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };
