@@ -1,0 +1,139 @@
+# AGENTS.md — Architecture & contributor guide
+
+DICOM viewer PWA (CT/MR) for phones and desktops. No backend; everything runs in the browser on local files (plus optional PACS/DICOMweb). Vanilla ES modules + Vite; no UI framework.
+
+## Commands
+
+```bash
+npm install
+npm run dev          # Vite dev server
+npm run build        # production build -> dist/
+npm run preview      # serve dist/
+npm run icons        # regenerate PWA icons (no dependencies)
+npm run test:unit    # node scripts/test-dicom.mjs && node scripts/test-glossary.mjs
+node scripts/smoke.mjs <sample-dir> [shot-dir]   # headless Playwright Chromium smoke test
+node scripts/make-test-series.mjs <source.dcm> <out-dir> [count]  # synthetic multi-slice series
+node scripts/pack-folder.mjs <source-root> <out-dir> [level]      # clean per-exam zips from disc exports
+```
+
+- `smoke.mjs` expects a folder with fixture files (`CT_small.dcm`, `MR_small.dcm`, `rtdose.dcm`, `sample.zip`, `series24/`, optionally `compressed/`). Fixtures are not committed.
+- Deploy: push to `main` → `.github/workflows/deploy.yml` builds and publishes `dist/` to GitHub Pages (`https://spapas.github.io/dicom-viewer/`).
+- `vite.config.js` uses `base: './'` so the build works from any sub-path.
+
+## Module map (src/)
+
+| Module | Responsibility | Depends on |
+|---|---|---|
+| `dicom.js` | **Pure** parsing/grouping: `expandInputs` (zips, skips nested zip inside folders), `collectInstances` (fast DICM-magic reject, tag extraction, progress), `groupSeries` (dedupe by `seriesUID + SOPInstanceUID`, anatomical sort via slice-normal projection), `attachImageIds` (`?frame=N` for multi-frame), `isCandidate`. | `dicom-parser`, `fflate` |
+| `viewer.js` | **Only** module touching Cornerstone3D `StackViewport`: init, `purgeStudy`, `addLocalFile`, `showSeries`, `scrollBy`, `setSlice`, W/L (`getWindow`/`setWindow`), invert/rotate/flip (`getInvert`/`setInvert`/`toggleInvert`/`rotate90`/`flipHorizontal`), camera snapshots/pan/zoom (`snapshotCamera`/`applyCamera`/`resetView`), coordinate transforms (`clientToWorld`/`worldToViewport`/`clientToIndex`/`indexToViewport`/`worldToImageIndex`/`imageIndexToWorld`/`getImagePlane`/`getViewPresentation`), `probe` (HU/signal), `sampleCircleStats`, `renderCurrentSliceCanvas`, `setAuthHeaders`, `getState`. | `@cornerstonejs/core`, `@cornerstonejs/dicom-image-loader` |
+| `gestures.js` | Pointer/pinch/wheel → `viewer` operations. Four modes (`scroll`, `window`, `zoom`, `pan`); `setEnabled` used by measure/ROI modes and MPR/3D. | `viewer.js` |
+| `thumbs.js` | Background thumbnail queue (concurrency 2) using `imageLoader.loadImage`; paints grayscale/color frames to canvas, honors pre-scaled pixels and window center/width. | `@cornerstonejs/core` |
+| `mpr.js` | `canBuildVolume` (≥4 single-frame slices with geometry + ascending slice coordinates), `loadVolume` (loads all slices via `imageLoader.loadImage` into a compact typed array), `createMprView` (three 2D canvases, crosshair, W/L drag, invert, plane measurements, `jumpToPlaneSlice`, `removeMeasurementAt`, `undoLastMeasurement`, `getMeasurements`). | `@cornerstonejs/core` |
+| `mip.js` | `createMipView`: downsample volume (anisotropic binning + central-difference gradients), ray marcher with **volume** (shaded opacity) and **MIP** styles, progressive low/high quality, rotate/pan/zoom/pinch/spin, W/L + invert. | none (pure canvas) |
+| `glossary.js` | Greek glossary data (`GLOSSARY`, 79 entries), `Category`, `lookupTerm`, `tokenizeTerms` (longest-first regex with alphanumeric boundary lookarounds so separators like `_ + / -` match but inside words do not). | none |
+| `glossary-en.js` | `GLOSSARY_EN` map keyed by each entry's **first key**. `test-glossary.mjs` enforces key parity. | none |
+| `i18n.js` | `MESSAGES` (`el`/`en`), `t(key, vars)`, `getLang`, `setLang` (localStorage `dicomViewerLang`, default `el`), `applyStaticTranslations` for `data-i18n`, `data-i18n-title`, `data-i18n-aria`, `data-i18n-placeholder`. | none |
+| `main.js` | App state + UI orchestration: file inputs/drag-drop, series panel, selection, loading flow, overlays, glossary/help/info/measure-list/presets/export/PACS/open sheets, measurement & ROI state + SVG overlay, HU probe, cine, focus mode, MPR/3D lifecycle, export PNG/JSON/print/share, PACS QIDO/WADO helpers, PWA install/update/offline, theme + language cycling, keyboard shortcuts. | all modules |
+| `style.css` | Layout + theme variables. Dark default, `html[data-theme='light']` overrides, viewer area always black. Mobile breakpoint moves thumbnails to a bottom filmstrip. | — |
+
+Scripts: `scripts/test-dicom.mjs`, `scripts/test-glossary.mjs`, `scripts/smoke.mjs`, `scripts/make-icons.mjs`, `scripts/make-test-series.mjs`, `scripts/pack-folder.mjs`, `scripts/open-study.mjs` (dev helper that opens a visible Chrome with a zip preloaded).
+
+## Data flow
+
+```text
+<input file/folder>  drag&drop  PACS(DICOMweb)
+        │                 │          │
+        ▼                 ▼          ▼
+ expandInputs ──► collectInstances ──► groupSeries ──► attachImageIds
+ (unzip)          (File → tags)        (dedupe+sort)    (fileManager.add → dicomfile:N[?frame=N])
+                                                          │ (PACS path builds wadors: imageIds + metadata)
+                                                          ▼
+                             state.seriesList ──► buildSeriesPanel() (cards + thumbnail queue)
+                                                          │
+                             selectSeries(i) ──► viewer.showSeries(series.imageIds)
+                                                          │
+                                                          ▼
+                 StackViewport (single view), MPR view, or 3D MIP view
+```
+
+- Local files live in Cornerstone's `wadouri.fileManager` (index → `File`). `viewer.purgeStudy()` clears fileManager, dataSetCacheManager and image cache when a new study loads.
+- `dicomfile:` imageIds are reused after purge, which is safe because the cache is purged together.
+- PACS series bypass `dicom.js`: QIDO-RS gives studies/series, WADO-RS `/metadata` gives DICOM JSON per instance; `wadors.metaDataManager.add(imageId, metadata)` registers it and imageIds are `wadors:.../instances/<sop>/frames/<n>`.
+- **Legacy metadata provider is required**: `dicomLoaderInit({ useLegacyMetadataProvider: true })`. Cornerstone v5's "naturalized" stream reader misparses headers of some Siemens MR files (buffer overrun / missing pixel data). Do not switch back without testing real Siemens MR data.
+
+## State ownership (main.js)
+
+Single `state` object: `seriesList`, `cards`, `activeSeries`, `gestures`, `loadToken` (stale async cancellation), `thumbJob`, `mode`, `measureMode`, `measurements`, `pendingMeasure`, `hoverWorld`, `roiMode`, `rois`, `pendingRoi`, `mpr`, `mprToken`, `mprDefaultWindow`, `mip`, `mipToken`, `mipDefaultWindow`, `inverted`, `cineFps`, `cineTimer`, `focusMode`, `slice*`, `probe`.
+
+- `loadToken` guards async study/series loads; `mprToken`/`mipToken` guard volume loads and cancel stale ones (`loadVolume` checks `isCancelled`).
+- Switching series or closing a study calls `resetInteraction()` → stops cine, tears down MPR/3D, clears measurements/ROI/measure modes, focus mode.
+- Leaving MPR/3D syncs final window/invert (and MPR crosshair z slice) back to the stack view.
+
+## Coordinate & export mapping
+
+- `viewer.worldToViewport(world)` returns CSS px relative to the viewport element; the SVG `#measure-layer` shares the viewport's geometry (same left/bottom offsets) and uses a dynamic `viewBox`.
+- ROI stats are stored in **image pixel indices** (`cx, cy, radius`) + computed stats; drawing uses `indexToViewport`.
+- Stack PNG export renders pixels directly (`renderCurrentSliceCanvas`, honoring W/L, invert, rotation, flip), then `drawBaseAnnotations` maps world → image index (`worldToImageIndex`) → export pixel via `createExportMapper(plane, presentation)`. **If you change the transform in `renderCurrentSliceCanvas`, update `createExportMapper` to match** (both use translate → rotate(angle) → scale(flipH, flipV)).
+- MPR export composites the three live 2D canvases (measurements are already drawn on them).
+
+## MPR & 3D rules
+
+- `canBuildVolume(series)` requires ≥4 slices, each instance single-frame (`imageIds.length === instances.length`), consistent rows/cols, `imagePosition` + `imageOrientation`, strictly increasing `sliceCoord`. Remote/PACS series have `instances: []` so MPR/3D are disabled (toast).
+- `dicom.js` extracts `PixelSpacing` (`pixelSpacing: [row, column]`), `SliceThickness`, `TR`, `TE`, `MagneticFieldStrength`, `KVP`, `ConvolutionKernel`, `BodyPart`, institution/manufacturer/model — used by MPR spacing, study info sheet and print report.
+- MPR plane labels (`AX/COR/SAG`) come from the dominant patient axis of each plane normal; `oblique` suffix when the dominant component is < 0.9 of the vector length. Label via `getObliqueLabel()` so language switching works (`refreshLabels()`).
+- `mip.js` downsample factor is anisotropic: in-plane factor = ceil(max(cols,rows)/maxDim); z factor matches physical spacing (and caps slices at 200) to keep side views smooth. `pixelWorld` uses the projected bounding box (`halfU/halfV`) for tight auto-fit. Spin/pinch/wheel update `yaw/pitch/zoom/panU/panV`; `schedule(false)` renders interactive resolution then refines to full resolution after `REFINE_DELAY_MS`.
+
+## i18n & glossary rules
+
+- Any new UI string must be added to **both** `MESSAGES.el` and `MESSAGES.en` in `i18n.js`; use `t('key', { var })`. Static HTML labels use `data-i18n*` attributes.
+- Any new glossary entry needs Greek fields in `GLOSSARY` (keys/title/category/text) **and** an entry in `GLOSSARY_EN` keyed by the first key; `npm run test:unit` fails otherwise. Category names are mapped to English in `CATEGORY_EN` (main.js).
+- `applyLanguage()` re-applies static strings, updates dynamic labels (`updateLangButton`, `updateThemeButton`, `updateCineButton`), re-renders study info/overlay, refreshes MPR labels and closes any open sheet.
+- `foldText()` (NFD + strip diacritics + ς→σ + lowercase) powers Greek/English search.
+
+## Theme rules
+
+- Theme mode (`auto|light|dark`) in `localStorage['dicomViewerTheme']`; an inline script in `index.html` sets `document.documentElement.dataset.theme` before CSS paints (must stay in sync with `THEME_KEY`/`THEME_MODES` in main.js). `applyTheme()` updates the `<meta name="theme-color">`.
+- Chrome uses CSS variables (`--bg`, `--chrome`, `--chrome-2`, `--line`, `--text`, `--muted`, `--accent`, `--accent-ink`, `--hover`, `--surface`, `--body-text`, `--glossary-text`, `--empty-bg-*`, `--danger`, `--toast-bg`, `--backdrop`).
+- Elements drawn **over the black image viewport** (overlays, slider bubble, probe tip, measure actions pill, MIP controls, focus exit, busy text) must use `--glass-*` / `--viewer-accent` variables, not light-theme chrome colors.
+
+## PWA
+
+- `vite-plugin-pwa`: `registerType: 'prompt'`, `injectRegister: null`; registration happens in `main.js` via `virtual:pwa-register` (`setupPwa`) — shows toast, then `updateSW(true)` after 1.2 s. Offline status toggles `body.offline` + `#offline-badge`.
+- Install button appears on `beforeinstallprompt` and is hidden in standalone display mode.
+- Manifest icons are generated by `scripts/make-icons.mjs` (no deps). Vite config details:
+  - `optimizeDeps.exclude: ['@cornerstonejs/dicom-image-loader']` — its worker uses `new URL('./decodeImageFrameWorker.js', import.meta.url)`, which breaks if pre-bundled.
+  - `optimizeDeps.include` lists CJS/wasm deps + subpaths (`codec-*/decodewasmjs`, `comlink`, `pako`, `loglevel`, `@cornerstonejs/metadata`, …) so dev ESM imports resolve and metadata is a single shared instance.
+  - `resolve.alias.events = 'events'` for vtk.js.
+  - `worker.format: 'es'`.
+
+## UI / DOM contracts
+
+- Keep existing element IDs: smoke tests and `main.js` depend on `#file-input`, `#folder-input`, `#series-panel`, `.series-card[data-index]`, `#viewport`, `#slice-slider` (`#slice-thumb`, `#slice-bubble`), `#mpr-view`/`.mpr-cell[data-plane]`, `#mip-view`/`#mip-canvas`/`#mip-style-btn`/`#mip-spin-btn`, `#measure-layer`, `#measure-actions`, `#sheet`, `#glossary-search`, `#presets-btn`/`[data-preset]`, `#wl-width-input`/`#wl-level-input`/`#wl-apply-btn`, `#export-btn`/`#export-png-btn`/`#export-json-btn`/`#export-print-btn`, `#overlay-tr` (counter), `#overlay-bl` (W/L), `#overlay-br` (zoom/MPR/3D), `#lang-btn`, `#theme-btn`, `#help-btn`, `#study-info`, `#close-btn`, `#open-btn`/`#open-folder-btn`/`#open-pacs-btn`, `#pacs-url`/`#pacs-token`/`#pacs-connect-btn`.
+- Toolbar is horizontally scrollable (`#toolbar-scroll`); buttons with `data-mode` are gesture/measure modes (`scroll|window|zoom|pan|distance|angle|roi`) and are synced by `syncModeButtons()`.
+- Dynamic mode/gesture updates call `renderOverlay()` (coalesced via Cornerstone events → `scheduleChange` rAF), which updates overlays, slice slider (skipped while dragging), hides stale probe, and redraws the measurement/ROI SVG.
+- `updateMeasureActions()` toggles the floating bar + `body.has-measure`.
+
+## Testing invariants (smoke.mjs)
+
+The smoke test (390×844 phone viewport, `isMobile`, `hasTouch`) asserts, among others:
+- thumbnails/filmstrip layout (`panelTop >= vpBottom`, compact height), slider drag/tap/touch, W/L drag/reset, zoom/pinch, W/L bone preset, manual W/L inputs, measurements (distance/angle/ROI labels & stats), undo, measure list delete, export JSON fields (`measurements`, `rois`), annotated PNG validity, print iframe contents, HU probe (CT), cine fps cycling, focus mode exit, theme cycle + auto resolution, MPR labels/crosshair/W-L/measurements/export, 3D render/rotate/W-L/style toggle/zoom/spin, PACS sheet fields, keyboard shortcuts, English switch + glossary explanation, close/reopen folder flow, and zero console errors.
+- Keep selectors/classes asserted there stable or update the test carefully.
+
+## Change recipes & gotchas
+
+- **New toolbar action**: add button in `index.html` (with `data-i18n-title`), add `t()` keys in both languages, bind in `bindUi`, add to help guide (`HELP_SECTIONS` + `help.<section>.title/text`) if user-facing, extend smoke.
+- **New format/parser behavior**: keep `dicom.js` DOM-free/pure so unit tests can import it in Node.
+- **New measurement type**: update `selectMode` (`MEASURE_MODES` or special-case like `roi`), pointer handlers, `renderMeasurements`, `undoLast`, `clearMeasurements`, `openMeasureManagerSheet`, `exportMeasurementsJson`, `drawBaseAnnotations`, and MPR if supported.
+- **MPR measurement change**: `mpr.js` owns MPR measurements; notify main via `onMeasureChange` so the floating bar updates; export JSON uses `mpr.getMeasurements()`.
+- **W/L presets & reset** must route through `applyWindow`/`getDefaultWindow` so MPR and 3D stay in sync. `series._defaultWindow` is captured after `showSeries`.
+- Android Chrome has no folder picker: recommend zip or multi-select. Desktop supports folder picker and folder drag-drop (`webkitGetAsEntry` recursion).
+- Don't rename `localStorage` keys (`dicomViewerLang`, `dicomViewerTheme`, `dicomViewerPacsUrl`, `dicomViewerPacsHistory`) or session key (`dicomViewerPacsToken`) without migration.
+- PACS frame requests get auth via `viewer.setAuthHeaders()` → `dicomInternal.setOptions({ beforeSend })`; QIDO/metadata fetches use `pacsHeaders()`.
+- No patient data or test DICOMs are committed; `dist/` and `node_modules/` are ignored.
+
+## Known limitations
+
+- MPR/3D need multi-slice single-frame geometry; PACS series are stack-only.
+- ROI only in single view; rotate/flip only single view; measurements not available in 3D.
+- PACS: single Authorization header, no client certificates/QR/DIMSE; server must allow CORS (and expose metadata/frames per WADO-RS).
+- Not a medical device; no clinical validation; personal viewing only.

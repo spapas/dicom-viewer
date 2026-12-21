@@ -1,100 +1,208 @@
-# DICOM Viewer (PWA)
+# DICOM Viewer
 
-Τοπικός προβολέας CT/MR για κινητό (Android πρώτα). Τρέχει εξ ολοκλήρου στον browser· κανένα αρχείο δεν ανεβαίνει πουθενά.
+[![Deploy to GitHub Pages](https://github.com/spapas/dicom-viewer/actions/workflows/deploy.yml/badge.svg)](https://github.com/spapas/dicom-viewer/actions/workflows/deploy.yml)
 
-## Χαρακτηριστικά
+A local-first DICOM (CT / MR) viewer for phones and desktops, built as an installable PWA.
+Files stay on your device — nothing is uploaded anywhere.
 
-- Άνοιγμα μεμονωμένων `.dcm`, `.zip`, ή **ολόκληρου φακέλου** (σε desktop — στο Android Chrome διάλεξε zip ή πολλαπλά αρχεία)
-- Αγνοεί αυτόματα installers/documents μέσα σε CD exports· αφαιρεί διπλότυπα (`SOPInstanceUID`)
-- Κουμπί **κλεισίματος εξέτασης** (✕) για επιστροφή στην αρχική χωρίς refresh· το κουμπί ανοίγματος (πάνω αριστερά) δίνει ξανά επιλογή **αρχείων/zip ή φακέλου**
-- Ομαδοποίηση ανά series, ταξινόμηση τομών με `ImagePositionPatient`/`ImageOrientationPatient` (fallback: `InstanceNumber`, όνομα)
-- Πλαϊνός κατάλογος με **μικρογραφίες** όλων των series — αριστερά σε desktop· σε κινητό (≤760px) γίνεται **οριζόντιο filmstrip κάτω από την εικόνα** και το viewport παίρνει όλο το πλάτος
-- **Λεξικό ιατρικών όρων**: αναγνωρισμένες συντομογραφίες στη modality/περιγραφή series (T1, STIR, ME3D, Br64, HU, Doppler κ.λπ.) — hover tip σε desktop, tap για επεξήγηση στο κινητό· κουμπί λεξικού πάνω δεξιά με αναζήτηση (~80 όροι, στα ελληνικά και αγγλικά)
-- **Δύο γλώσσες (EL / EN)**: κουμπί `EN`/`ΕΛ` στο toolbar ή «English» στην αρχική οθόνη· αλλάζει όλο το UI, τα presets, τα μηνύματα και το λεξικό (αποθηκεύεται στο `localStorage`)
-- **Θέμα Dark / Light / Auto**: κουμπί `Θέμα: …` στο toolbar — Auto ακολουθεί το σύστημα (`prefers-color-scheme`), Light φωτεινά μενού με μαύρο καμβά εικόνας, Dark κλασικό· αποθηκεύεται στο `localStorage` (εφαρμόζεται και πριν το πρώτο paint)
-- **Οδηγός χρήσης (?)** με απλή γλώσσα για κάθε εργαλείο, **Πληροφορίες εξέτασης** με tap στο πάνω μέρος (ασθενής, ημερομηνία, μηχάνημα, TR/TE, kV, kernel κ.λπ.) και **Λίστα μετρήσεων** από το πλωτό bar (μετάβαση στη σωστή τομή/επίπεδο, διαγραφή μεμονωμένης)
-- **Tooltips** σε όλα τα κουμπιά του toolbar (απλή γλώσσα, EL/EN), **drag & drop ολόκληρου φακέλου** σε desktop, **συντομεύσεις πληκτρολογίου** (1–7 λειτουργίες, 0 reset, M MPR, V 3D, C cine, P presets, I invert, E export, F full, T theme, ? οδηγός, βέλη = τομή)
-- Πολλαπλές εξετάσεις μαζί: ομαδοποίηση με ημερομηνία, νεότερη πρώτη
-- Πολυ-πλαίσια (multi-frame) και πολυ-τομικές σειρές
-- Συμπιεσμένα transfer syntaxes μέσω Cornerstone codecs (JPEG Lossless, JPEG-LS, JPEG 2000, JPEG XL, RLE, HTJ2K)
-- Χειρισμός: μία λειτουργία κάθε φορά από το κάτω μενού
-  - **Κύλιση**: σύρσιμο πάνω/κάτω = αλλαγή τομής (και ροδέλα σε desktop)
-  - **W/L**: αριστερά-δεξιά = πλάτος, πάνω-κάτω = επίπεδο
-  - **Ζουμ**: σύρσιμο πάνω/κάτω
-  - **Μετακίνηση**: σύρσιμο
-  - **Pinch**: ζουμ + μετακίνηση πάντα ενεργό
-- **Δεξιά κάθετη μπάρα τομών** (scrubber) με ένδειξη `n/N`: σύρσιμο ή tap για άλμα κατευθείαν σε οποιαδήποτε τομή (π.χ. 15/128), συγχρονισμένη με κύλιση/wheel
-- **MPR**: τρεις κάθετοι επίπεδοι (AX / COR / SAG, με ένδειξη λοξών επιπέδων) από πολυ-τομική σειρά, συγχρονισμένος σταυροειδής δρομέας με drag/tap/wheel, κοινό W/L + presets + invert· έξοδος συγχρονίζει τομή/W-L πίσω στην απλή προβολή
-- **3D**: περιστρεφόμενη τρισδιάστατη προβολή από τον όγκο με εναλλαγή **Volume** (σκιασμένη απόδοση όγκου με gradient shading, default σε CT) ↔ **MIP** (μέγιστης έντασης)· drag = περιστροφή, pinch = zoom+pan, wheel/κουμπιά +/− = zoom, W/L mode = παράθυρο, presets/invert, progressive quality (γρήγορο low-res όσο σέρνεις, full-res refine μόλις σταματήσεις)
-- **Μετρήσεις**: Απόσταση (mm) με 2 σημεία, Γωνία (°) με 3 σημεία — SVG overlay ανά τομή στην απλή προβολή, ζωντανή προεπισκόπηση· **και στα τρία επίπεδα του MPR** (ανά επίπεδο/τομή, mm/° με φυσική κλίμακα)· **ROI** (κύκλος με σύρσιμο από το κέντρο) με μέση τιμή ± SD, min/max και εμβαδόν cm²· πλωτό bar με πλήθος + «Αναίρεση»/«Καθαρισμός» εμφανίζεται μόλις υπάρχουν μετρήσεις/ROI (και στο MPR), μαζί με τα αντίστοιχα chips στο toolbar (και στο JSON export)
-- **Εξαγωγή**: κουμπί «Εξαγωγή» → εικόνα **PNG** (τρέχουσα τομή με W/L/invert/rotation + caption **και καμένες πάνω της τις μετρήσεις/ROI**, σύνθετη εικόνα MPR, ή 3D), **μετρήσεις JSON** (τύπος, τιμή, επίπεδο/τομή, σημεία, ROI stats), **Εκτύπωση / PDF** (σύνοψη με στοιχεία, εικόνα και πίνακα μετρήσεων μέσω του print dialog) και **Κοινοποίηση εικόνας** μέσω του share sheet του κινητού όπου υποστηρίζεται
-- **Χειροκίνητο W/L**: στο παράθυρο Presets μπορείς να γράψεις ακριβείς αριθμούς Πλάτος/Επίπεδο
-- **3D auto-rotate**: κουμπί ⟳ στο 3D για αυτόματη περιστροφή του όγκου
-- **PACS / DICOMweb**: επιλογή «PACS / DICOMweb» στο μενού ανοίγματος (ή στην αρχική οθόνη) → URL DICOMweb server (QIDO-RS studies/series + WADO-RS metadata/frames)· προαιρετικό **Bearer/Basic token** (sessionStorage, εφαρμόζεται και στα frame requests), ιστορικό πρόσφατων URLs, φόρτωση **ολόκληρης μελέτης** (όλες οι series) ή μεμονωμένης series· θέλει CORS-enabled server
-- **PWA UX**: κουμπί **Εγκατάσταση** όταν ο browser το προσφέρει, ειδοποίηση/αυτόματη ενημέρωση νέας έκδοσης, ένδειξη **Offline** όταν χάνεται η σύνδεση
-- **HU / σήμα**: παρατεταμένο πάτημα (long press) δείχνει τιμή HU σε CT ή σήμα σε MR στο σημείο
-- **Presets & εικόνας**: CT presets (Οστά / Μαλακά μόρια / Πνεύμονας / Εγκέφαλος / Ευρύ / Αυτόματο), σχετικά presets MR, Invert, Στροφή 90°, Flip
-- **Cine**: autoplay τομών με κλικ στο chip (8 → 15 fps → off)
-- **Πλήρης προβολή**: απόκρυψη topbar/πλαϊνής/ toolbar με κουμπί εξόδου (ή Esc)
-- Το κάτω toolbar κάνει οριζόντιο scroll για όλα τα εργαλεία
-- Επαναφορά προβολής (πάνω δεξιά)
-- PWA: εγκαθίσταται στην αρχική οθόνη, δουλεύει offline μετά την πρώτη φόρτωση
+**Live:** https://spapas.github.io/dicom-viewer/
 
-## Τρέξιμο
+> For personal viewing and information only. Not a certified medical device and not a substitute for a doctor.
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Controls](#controls)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Getting started](#getting-started)
+- [Testing](#testing)
+- [Deployment](#deployment)
+- [Architecture](#architecture)
+- [Limitations](#limitations)
+
+---
+
+## Features
+
+### Open studies
+- **Files or `.zip`** (multi-select works on phones), **whole folders** on desktop, or **drag & drop** files/folders onto the window.
+- **PACS / DICOMweb** (QIDO-RS + WADO-RS): enter a server URL, optional Bearer/Basic token, recent URLs history, load a single series or the **whole study**. Requires a CORS-enabled DICOMweb server.
+- Automatic junk filtering: installers, documents, `DICOMDIR`, `__MACOSX`, non-DICOM files inside CD exports are skipped.
+- Duplicate instances (`SOPInstanceUID`) are dropped, so duplicate discs or zips do not double slices.
+- Multi-frame instances and compressed transfer syntaxes (JPEG Lossless, JPEG-LS, JPEG 2000, JPEG XL, RLE, HTJ2K via Cornerstone codecs).
+
+### Series browsing
+- **Thumbnail sidebar** (desktop) / **bottom filmstrip** (phones ≤760px) with a real preview of every series.
+- Slices sorted anatomically from `ImagePositionPatient` / `ImageOrientationPatient` (fallback: `InstanceNumber`, natural filename order).
+- Multi-study loading (e.g. a whole disc folder): date group headers, newest study first, series grouped by DICOM series number.
+- **Slice scrubber** on the right edge with an `n/N` bubble: drag or tap to jump directly to any slice; synced with swipe, wheel and keyboard.
+
+### Viewing
+- One-finger gesture modes from the bottom toolbar: **Scroll**, **W/L**, **Zoom**, **Pan**; pinch-to-zoom always works.
+- **W/L presets** for CT (Bone, Soft tissue, Lung, Brain, Wide, Automatic) and relative presets for MR.
+- **Manual W/L** numeric entry (Width / Level) inside the Presets sheet.
+- **Invert**, **Rotate 90°**, **Flip**, and full reset (camera + window + invert + rotation/flip).
+- **Cine** autoplay: click cycles 8 fps → 15 fps → off.
+- **Focus mode** (`Full`): hides the chrome, floating exit button (or `Esc`).
+- **Theme**: Dark / Light / Auto (follows `prefers-color-scheme`), persisted on the device; light theme keeps the image viewport black.
+- **Languages**: Greek / English for the entire UI, presets, toasts, help and glossary.
+- Medical image viewport stays local; patient/study info shows in the top bar and opens an **exam info sheet** on tap (scanner, field strength, TR/TE, kV, kernel, matrix, spacing, slice thickness…).
+
+### Measurements & annotations
+- **Distance (mm)**: tap 2 points.
+- **Angle (°)**: tap 3 points (start, vertex, end).
+- **ROI (CT/MR)**: drag from the centre to draw a circle → mean ± SD, min/max, area in cm².
+- **HU / signal probe**: long-press on the image (CT shows HU, MR shows signal).
+- Works on every slice; distance/angle/ROI are kept per image and re-projected when you zoom/pan/rotate.
+- Distance and angle also work on all three **MPR** planes (per plane + slice, physical mm/° scale).
+- **Measurement manager**: floating pill with count + *List*, *Undo*, *Clear*; the list has jump-to-slice/plane and per-item delete.
+- Burned-in **PNG export** of the current slice with measurements/ROI, mapped through rotation/flip.
+
+### MPR (Multiplanar Reconstruction)
+- Three synchronized planes from a multi-slice stack: **AX** (axial), **COR** (coronal), **SAG** (sagittal); oblique planes labelled *oblique*.
+- Crosshair shared across planes: drag/tap on a panel to move, mouse wheel steps slices.
+- Shared W/L, presets and invert; exiting syncs window and slice back to the single view.
+- Built in-house by sampling the slice volume directly (no Cornerstone volume viewports).
+
+### 3D (Volume & MIP)
+- Rotating 3D view of the volume; **Volume** style (shaded opacity rendering with trilinear sampling and gradient Lambert shading) for CT, **MIP** style (maximum intensity projection) for MR / toggle.
+- Drag to rotate, pinch to zoom + pan, wheel and +/− buttons to zoom, reset button, **auto-rotate** toggle.
+- Progressive quality: fast low-resolution while interacting, full-resolution refinement when idle.
+- Anisotropic volume binning keeps side views smooth; auto-fit framing fills the screen.
+
+### Medical glossary
+- Inline tappable/hoverable terms in the modality and series description (e.g. `T1`, `STIR`, `ME3D`, `Br64`, `HU`, `Doppler`).
+- 79 entries (104 keys) with Greek and English explanations; hover tooltip on desktop, bottom sheet on tap.
+- Searchable glossary sheet (accent-insensitive Greek + English). Word-boundary aware tokenizer avoids false positives.
+
+### Help & onboarding
+- **User guide (`?`)** written in plain language (no medical jargon) for every feature.
+- Tooltips on every toolbar button.
+- Plain-language hints for measure modes and ROI.
+
+### Export, print & sharing
+- **PNG** export: current slice (window/level, invert, rotation/flip, caption bar, burned-in measurements & ROI), composite MPR image, or 3D view.
+- **JSON** export: measurements and ROI statistics.
+- **Print / PDF** summary: exam info + annotated image + measurements table, opened in the browser print dialog.
+- **Share image** via the native share sheet where supported.
+
+### PWA
+- Installable (install button appears when the browser offers it), offline precache, update toast with automatic reload, offline indicator badge.
+- Local files never leave the device.
+
+---
+
+## Controls
+
+| Gesture / input | Action |
+|---|---|
+| One finger drag (Scroll mode) | Change slice; slider bubble follows |
+| One finger drag (W/L mode) | Horizontal = contrast, vertical = brightness |
+| One finger drag (Zoom mode) | Vertical drag zooms |
+| One finger drag (Pan mode) | Move image |
+| Pinch (two fingers) | Zoom + pan image (always) |
+| Tap on distance / angle / ROI mode | Place points / drag circle from centre |
+| Long press on image | Show HU / signal at that point |
+| Right-edge slider | Drag/tap to jump to any slice |
+| MPR panels | Drag crosshair, wheel = step slice, W/L mode = window/level |
+| 3D view | Drag = rotate, pinch = zoom + pan, wheel = zoom, W/L mode = window/level |
+
+---
+
+## Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `1`–`7` | Scroll / W/L / Zoom / Pan / Distance / Angle / ROI |
+| `0` | Reset view (or default window in MPR/3D) |
+| `M` | Toggle MPR |
+| `V` | Toggle 3D |
+| `C` | Cycle Cine speed |
+| `P` | Open Presets |
+| `I` | Toggle Invert |
+| `E` | Open Export sheet |
+| `F` | Toggle focus (full) mode |
+| `T` | Cycle theme (Auto → Light → Dark) |
+| `?` | Open user guide |
+| Arrows | Change slice (single view) |
+| `Esc` | Close sheet / exit focus mode |
+
+Shortcuts are ignored while typing in inputs or while a bottom sheet is open.
+
+---
+
+## Getting started
+
+Requirements: Node.js 20.19+ / 22+ (Node 22 LTS recommended).
 
 ```bash
+cd dicom-viewer
 npm install
 npm run dev        # http://localhost:5173
-npm run build      # παράγει το dist/
-npm run preview
+npm run build      # production build in dist/
+npm run preview    # serve the production build
 ```
 
-## Live (GitHub Pages)
+Install icons (already committed) can be regenerated with `npm run icons`.
 
-**https://spapas.github.io/dicom-viewer/**
+### Install on Android
 
-Κάθε push στο `main` κάνει build (`npm ci && npm run build`) και deploy μέσω GitHub Actions (`.github/workflows/deploy.yml`). Στο repo: Settings → Pages → Source: **GitHub Actions**.
+The PWA needs HTTPS. Open the live URL (or any HTTPS host of `dist/`) in Chrome on Android → ⋮ → **Add to Home screen / Install app**. After the first load it works offline.
 
-## Εγκατάσταση στο Android
+---
 
-Το PWA απαιτεί HTTPS — δουλεύει στο live URL παραπάνω. Άνοιξέ το στον Chrome του κινητού → μενού ⋮ → **Add to Home screen / Install app** (μετά δουλεύει και offline). Εναλλακτικά ανέβασε το `dist/` σε όποιο static host θέλεις.
-
-Για δοκιμή στο ίδιο Wi-Fi χωρίς deploy: `npm run dev -- --host` (δουλεύει η προβολή, αλλά όχι η εγκατάσταση/offline).
-
-## Δομή
-
-```
-src/
-  dicom.js     Ανάγνωση αρχείων/zip, εξαγωγή tags, ομαδοποίηση + ταξινόμηση series
-  viewer.js    Cornerstone3D: rendering engine, stack viewport, camera/W-L/zoom/pan
-  gestures.js  Pointer/pinch/wheel χειρισμοί -> viewer
-  thumbs.js    Μικρογραφίες series (off-main queue + canvas, grayscale/color)
-  glossary.js  Λεξικό όρων MR/CT/US (ελληνικά) + tokenizer για inline όρους
-  glossary-en.js Αγγλικές επεξηγήσεις λεξικού (ίδια keys)
-  i18n.js      Μεταφράσεις UI (el/en) + data-i18n helpers
-  mpr.js       Φόρτωση όγκου από slices + 3 επίπεδα MPR (crosshair, W/L, invert, μετρήσεις)
-  mip.js       Απλό 3D MIP (downsample + ray-march projection, περιστροφή με drag)
-  main.js      UI, thumbnails, λεξικό, μετρήσεις, export, PACS, presets, cine, focus, MPR/3D ενσωμάτωση
-scripts/
-  make-icons.mjs        PNG εικονίδια PWA (χωρίς εξαρτήσεις)
-  test-dicom.mjs        Unit tests λογικής ομαδοποίησης/ταξινόμησης
-  test-glossary.mjs     Unit tests λεξικού/tokenizer (όροι, όρια λέξης, μοναδικά keys)
-  smoke.mjs             Headless smoke test (Playwright + Chrome)
-  make-test-series.mjs  Συνθετική πολυ-τομική σειρά για δοκιμές
-  pack-folder.mjs       Καθαρά .zip ανά εξέταση από φάκελο/CD (μόνο DICOM, χωρίς διπλότυπα)
-```
-
-## Έλεγχοι
+## Testing
 
 ```bash
 npm run test:unit
-node scripts/smoke.mjs <φάκελος-με-δείγματα> [φάκελος-screenshots]
+node scripts/smoke.mjs <sample-dir> [screenshot-dir]
 ```
 
-Το smoke test θέλει Chrome ή Edge εγκατεστημένο (ή `CHROME_PATH`). Δείγματα: `CT_small.dcm`, `MR_small.dcm`, `rtdose.dcm`, `sample.zip`, `series24/` (από `make-test-series.mjs`), `compressed/` (JPEG-LS/JPEG 2000).
+- `test:unit` runs `scripts/test-dicom.mjs` (grouping, geometric sorting, duplicate SOP removal, multi-frame image IDs) and `scripts/test-glossary.mjs` (tokenizer, boundaries, unique keys, English parity).
+- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin, PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
+- Sample fixtures are not committed: pass a folder containing `CT_small.dcm`, `MR_small.dcm`, `rtdose.dcm`, `sample.zip`, `series24/` (create with `scripts/make-test-series.mjs`) and optionally `compressed/` with JPEG-LS/JPEG 2000 files.
+- `node scripts/pack-folder.mjs <source-root> <out-dir>` turns a disc/CD export tree into clean per-exam `.zip` files (DICOM only, deduplicated).
 
-## Όρια
+---
 
-- Χωρίς MPR, μετρήσεις, annotations, PACS/PACS-web
-- Τοπικά αρχεία μόνο
-- Δεν είναι πιστοποιημένο ιατροτεχνολογικό προϊόν — προσωπική θέαση μόνο
+## Deployment
+
+- Live at **https://spapas.github.io/dicom-viewer/** (GitHub Pages).
+- Workflow: `.github/workflows/deploy.yml` — on every push to `main`: `npm ci && npm run build`, upload `dist/`, deploy with `actions/deploy-pages`.
+- Repo setting: Settings → Pages → Source: **GitHub Actions**.
+- `vite.config.js` sets `base: './'`, so the same build also works from any sub-path on another HTTPS static host.
+
+---
+
+## Architecture
+
+See [`AGENTS.md`](AGENTS.md) for the full module map, data flow, invariants and contribution notes.
+Short version:
+
+```
+dicom.js (pure parsing/grouping)
+        │
+main.js (UI state, sheets, measurements, export, PACS, PWA)
+   ├── viewer.js  ── Cornerstone3D StackViewport adapter (window, camera, probe, export canvas, auth headers)
+   ├── gestures.js ── pointer / pinch / wheel → viewer
+   ├── thumbs.js  ── background thumbnail queue
+   ├── mpr.js     ── volume load from slices + 3-plane renderer + MPR measurements
+   ├── mip.js     ── 3D volume/MIP ray marcher + zoom/pan/spin
+   ├── glossary.js / glossary-en.js / i18n.js ── pure data + tokenizer + translations
+   └── style.css  ── responsive layout + dark/light CSS variables
+```
+
+Built with [Cornerstone3D](https://github.com/cornerstonejs/cornerstone3D) (`@cornerstonejs/core`, `@cornerstonejs/dicom-image-loader`), `dicom-parser`, `fflate`, Vite and `vite-plugin-pwa`.
+
+---
+
+## Limitations
+
+- MPR and 3D need a multi-slice single-frame series with consistent geometry (`ImagePositionPatient`, `ImageOrientationPatient`, pixel spacing) — not single images, scouts or multi-frame instances.
+- ROI statistics are available in the single view only; measurements in the single view and MPR (not 3D).
+- Rotate/Flip apply to the single view; 3D offers its own rotation.
+- PACS/DICOMweb requires a CORS-enabled server (no custom auth flow beyond an Authorization header; no DICOM TLS/QR).
+- No volume fusion, segmentation, ultrasound cine loops or structured-report (SR) viewer.
+- Not a medical device; no clinical validation.
