@@ -115,7 +115,8 @@ uniform vec2 uPan;
 uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
 uniform float uT0, uT1, uOpacity;
 
-vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing); }
+// Rays live in a box centered on the origin; the 3D texture expects 0..1 coordinates.
+vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing) + 0.5; }
 
 vec3 gradient(vec3 rel) {
   float h = 0.5 * min(uSpacing.x, min(uSpacing.y, uSpacing.z));
