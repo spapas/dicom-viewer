@@ -399,6 +399,51 @@ try {
     }
   }
 
+  // --- Close study + reopen folder from the top-left menu (no refresh) ---
+  await page.locator('#close-btn').click();
+  await page.waitForFunction(
+    () =>
+      !document.body.classList.contains('has-study') &&
+      getComputedStyle(document.getElementById('empty-state')).display !== 'none' &&
+      document.querySelectorAll('#series-panel .series-card').length === 0,
+    null,
+    { timeout: 10000 },
+  );
+  const closed = await page.evaluate(() => ({
+    cards: document.querySelectorAll('#series-panel .series-card').length,
+    panelVisibility: getComputedStyle(document.getElementById('series-panel')).visibility,
+    patient: document.getElementById('patient-name').textContent,
+  }));
+  assert(
+    closed.cards === 0 && closed.panelVisibility === 'hidden' && closed.patient === '—',
+    'close button returns to start screen',
+  );
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-closed.png') });
+
+  await page.locator('#open-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  assert(
+    (await page.locator('#open-files-btn').count()) === 1 && (await page.locator('#open-folder-btn').count()) === 1,
+    'top-left menu offers files and folder',
+  );
+  if (existsSync(seriesDir)) {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.locator('#open-folder-btn').click(),
+    ]);
+    await chooser.setFiles(seriesDir);
+    await page.waitForFunction(
+      () =>
+        document.body.classList.contains('has-study') &&
+        document.querySelector('#series-panel .series-card.active')?.dataset.count === '24' &&
+        document.getElementById('busy').hidden &&
+        /\/ 24$/.test(document.getElementById('overlay-tr').textContent),
+      null,
+      { timeout: 30000 },
+    );
+    console.log('ok - folder picked again from top-left menu after closing');
+  }
+
   // --- PWA bits (production build only) ---
   if (!process.env.BASE_URL) {
     const manifest = await page.evaluate(async () => {

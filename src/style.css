@@ -461,6 +461,25 @@ body:not(.has-study) #series-panel {
   cursor: pointer;
 }
 
+/* Open menu (files / folder) */
+.open-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.open-menu .primary-btn,
+.open-menu .ghost-btn {
+  width: 100%;
+}
+
+.open-hint {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
 #glossary-search {
   width: 100%;
   height: 42px;
@@ -527,6 +546,11 @@ body:not(.has-study) #series-panel {
 body:not(.has-study) .overlay,
 body:not(.has-study) #toolbar {
   visibility: hidden;
+}
+
+body:not(.has-study) #reset-btn,
+body:not(.has-study) #close-btn {
+  display: none;
 }
 
 /* ---------- Empty state ---------- */

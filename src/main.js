@@ -17,6 +17,7 @@ const els = {
   openBtn: $('open-btn'),
   glossaryBtn: $('glossary-btn'),
   resetBtn: $('reset-btn'),
+  closeBtn: $('close-btn'),
   termTip: $('term-tip'),
   sheet: $('sheet'),
   sheetTitle: $('sheet-title'),
@@ -478,6 +479,68 @@ async function switchSeries(index) {
   }
 }
 
+// Unload the current study and return to the start screen (no refresh needed).
+function closeStudy() {
+  state.loadToken++;
+  state.thumbJob?.cancel();
+  state.thumbJob = null;
+  state.activeSeries = -1;
+  state.seriesList = [];
+  state.cards = [];
+  viewer.purgeStudy();
+
+  document.body.classList.remove('has-study');
+  els.seriesPanel.replaceChildren();
+  els.patientName.textContent = '—';
+  els.studyDesc.textContent = '';
+  els.ovModality.replaceChildren();
+  els.ovSeries.replaceChildren();
+  els.counter.textContent = '0 / 0';
+  els.windowInfo.textContent = 'W — L —';
+  els.zoomInfo.textContent = '1.0×';
+  hideBusy();
+  hideTermTip();
+  if (!els.sheet.hidden) {
+    closeSheet();
+  }
+}
+
+// Open menu from the top-left button: files or folder can be picked again any time.
+function openOpenMenu() {
+  openSheet('Άνοιγμα εξέτασης', (body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+
+    const files = document.createElement('button');
+    files.type = 'button';
+    files.id = 'open-files-btn';
+    files.className = 'primary-btn';
+    files.textContent = 'Αρχεία ή .zip';
+    files.addEventListener('click', () => {
+      closeSheet();
+      els.fileInput.click();
+    });
+
+    const folder = document.createElement('button');
+    folder.type = 'button';
+    folder.id = 'open-folder-btn';
+    folder.className = 'ghost-btn';
+    folder.textContent = 'Φάκελος';
+    folder.addEventListener('click', () => {
+      closeSheet();
+      els.folderInput.click();
+    });
+
+    const hint = document.createElement('p');
+    hint.className = 'open-hint';
+    hint.textContent =
+      'Ο φάκελος ανοίγει κατευθείαν σε desktop Chrome. Στο κινητό διάλεξε .zip ή πολλά αρχεία μαζί.';
+
+    wrap.append(files, folder, hint);
+    body.append(wrap);
+  });
+}
+
 /* ---------- Controls ---------- */
 
 function setMode(mode) {
@@ -493,10 +556,11 @@ function bindUi() {
   const openFiles = () => els.fileInput.click();
   const openFolder = () => els.folderInput.click();
 
-  els.openBtn.addEventListener('click', openFiles);
+  els.openBtn.addEventListener('click', openOpenMenu);
   els.emptyOpenBtn.addEventListener('click', openFiles);
   els.emptyFolderBtn.addEventListener('click', openFolder);
   els.resetBtn.addEventListener('click', () => viewer.resetView());
+  els.closeBtn.addEventListener('click', closeStudy);
 
   els.fileInput.addEventListener('change', () => {
     handleFiles(els.fileInput.files);
