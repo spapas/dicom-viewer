@@ -710,6 +710,14 @@ try {
     await page.mouse.up();
     await page.waitForTimeout(300);
     assert((await page.locator('#overlay-bl').textContent()) !== wlBefore3d, '3D window drag changes W/L');
+    const styleBefore = await page.locator('#mip-style-btn').textContent();
+    await page.locator('#mip-style-btn').click();
+    await page.waitForTimeout(700);
+    const styleAfter = await page.locator('.mip-label').textContent();
+    assert(
+      styleBefore === 'Volume' && styleAfter === '3D MIP',
+      `3D style toggles between shaded volume and MIP (${styleBefore} -> ${styleAfter})`,
+    );
     await page.locator('#mip-btn').click();
     await page.waitForFunction(() => !document.body.classList.contains('mip-mode'), null, { timeout: 10000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();

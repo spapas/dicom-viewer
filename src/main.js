@@ -84,6 +84,8 @@ const els = {
   measureLayer: $('measure-layer'),
   mprView: $('mpr-view'),
   mipView: $('mip-view'),
+  mipStyleBtn: $('mip-style-btn'),
+  mipLabel: document.querySelector('#mip-view .mip-label'),
   focusExit: $('focus-exit'),
   toolbarScroll: $('toolbar-scroll'),
   mprBtn: $('mpr-btn'),
@@ -1329,8 +1331,13 @@ function enterMip() {
         volume,
         window: initialWindow,
         invert: state.inverted,
+        initialStyle: (series.modality || '').toUpperCase() === 'CT' ? 'volume' : 'mip',
         getMode: () => state.mode,
         onWindowChange: () => updateMipOverlays(),
+        onStyleChange: (style) => {
+          els.mipStyleBtn.textContent = style === 'volume' ? 'Volume' : 'MIP';
+          els.mipLabel.textContent = style === 'volume' ? '3D Volume' : '3D MIP';
+        },
       });
       state.gestures?.setEnabled(false);
       hideBusy();
@@ -2124,6 +2131,7 @@ function bindUi() {
       enterMip();
     }
   });
+  els.mipStyleBtn.addEventListener('click', () => state.mip?.toggleStyle());
   els.exportBtn.addEventListener('click', openExportSheet);
   els.cineBtn.addEventListener('click', cycleCine);
   els.presetsBtn.addEventListener('click', openPresetsSheet);

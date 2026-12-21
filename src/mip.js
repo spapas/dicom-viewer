@@ -1,20 +1,34 @@
-// Lightweight interactive 3D MIP (maximum intensity projection) from the loaded volume.
-const MAX_DIM_FINE = 120;
-const MAX_DIM_COARSE = 96;
-const OUT_SIZE_FINE = 144;
-const OUT_SIZE_COARSE = 112;
-const MIN_WINDOW_WIDTH = 1;
-const MAX_PITCH = 1.45;
+// Interactive 3D view built from the slice volume:
+// - Volume style: shaded opacity rendering (bone / dense tissue stands out)
+// - MIP style: maximum intensity projection
+// Progressive quality: fast low-res while dragging, full-res refine when idle.
+const MAX_DIM_FINE = 168;
+const MAX_DIM_COARSE = 132;
+const OUT_FINE_FINE = 190;
+const OUT_FINE_COARSE = 156;
 const ROTATE_SENSITIVITY = 0.009;
+const MAX_PITCH = 1.45;
+const MIN_WINDOW_WIDTH = 1;
+const REFINE_DELAY_MS = 150;
+const VOLUME_T0 = 0.36;
+const VOLUME_T1 = 0.86;
+const VOLUME_OPACITY = 0.42;
+const VOLUME_EARLY_EXIT = 0.97;
+const ROTATE_STEP_YAW = 0.12;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-// Bin the volume down to a small grid so ray marching stays interactive on phones.
+// Bin the volume to a small grid and precompute gradients for shading.
+// Binning is anisotropic so thick slices do not become blocky in side views.
 function downsampleVolume(volume, maxDim) {
-  const factor = Math.max(1, Math.ceil(Math.max(volume.cols, volume.rows, volume.slices) / maxDim));
-  const cols = Math.ceil(volume.cols / factor);
-  const rows = Math.ceil(volume.rows / factor);
-  const slices = Math.ceil(volume.slices / factor);
+  const factorXY = Math.max(1, Math.ceil(Math.max(volume.cols, volume.rows) / maxDim));
+  const binnedXY = Math.max(volume.spacingX, volume.spacingY) * factorXY;
+  // Match slice spacing to the binned in-plane spacing, with a safety cap on slice count.
+  let factorZ = Math.max(1, Math.round(volume.spacingZ / binnedXY));
+  factorZ = Math.max(factorZ, Math.ceil(volume.slices / 200));
+  const cols = Math.ceil(volume.cols / factorXY);
+  const rows = Math.ceil(volume.rows / factorXY);
+  const slices = Math.ceil(volume.slices / factorZ);
   const data = new Float32Array(cols * rows * slices);
   const src = volume.data;
   const srcCols = volume.cols;
@@ -22,14 +36,16 @@ function downsampleVolume(volume, maxDim) {
   const srcStride = srcCols * srcRows;
 
   for (let z = 0; z < slices; z++) {
-    const z0 = z * factor;
-    const z1 = Math.min(volume.slices, z0 + factor);
+    const z0 = z * factorZ;
+    const z1 = Math.min(volume.slices, z0 + factorZ);
     for (let y = 0; y < rows; y++) {
-      const y0 = y * factor;
-      const y1 = Math.min(volume.rows, y0 + factor);
+      const y0 = y * factorXY;
+      const y1 = Math.min(volume.rows, y0 + factorXY);
       for (let x = 0; x < cols; x++) {
-        const x0 = x * factor;
-        const x1 = Math.min(volume.cols, x0 + factor);
+        const x0 = x * factorXY;
+        const x1 = Math.min(volume.cols, x0 + factorXY);
+        let sum = 0;
+        let count = 0;
         let max = -Infinity;
         for (let zz = z0; zz < z1; zz++) {
           const zBase = zz * srcStride;
@@ -37,47 +53,79 @@ function downsampleVolume(volume, maxDim) {
             const rowBase = zBase + yy * srcCols;
             for (let xx = x0; xx < x1; xx++) {
               const v = src[rowBase + xx];
+              sum += v;
+              count++;
               if (v > max) {
                 max = v;
               }
             }
           }
         }
-        data[(z * rows + y) * cols + x] = max === -Infinity ? 0 : max;
+        // Blend mean and max so edges keep bone detail without becoming too noisy.
+        data[(z * rows + y) * cols + x] = max === -Infinity ? 0 : 0.45 * (sum / Math.max(1, count)) + 0.55 * max;
       }
     }
   }
 
-  return {
-    cols,
-    rows,
-    slices,
-    data,
-    spacingX: volume.spacingX * factor,
-    spacingY: volume.spacingY * factor,
-    spacingZ: volume.spacingZ * factor,
-  };
+  const spacingX = volume.spacingX * factorXY;
+  const spacingY = volume.spacingY * factorXY;
+  const spacingZ = volume.spacingZ * factorZ;
+
+  // Central-difference gradients (physical spacing), used for Lambert shading.
+  const grads = new Float32Array(cols * rows * slices * 3);
+  for (let z = 0; z < slices; z++) {
+    const zPrev = z > 0 ? z - 1 : z;
+    const zNext = z < slices - 1 ? z + 1 : z;
+    for (let y = 0; y < rows; y++) {
+      const yPrev = y > 0 ? y - 1 : y;
+      const yNext = y < rows - 1 ? y + 1 : y;
+      for (let x = 0; x < cols; x++) {
+        const xPrev = x > 0 ? x - 1 : x;
+        const xNext = x < cols - 1 ? x + 1 : x;
+        const i = (z * rows + y) * cols + x;
+        const gx = (data[(z * rows + y) * cols + xNext] - data[(z * rows + y) * cols + xPrev]) / (2 * spacingX);
+        const gy = (data[(z * rows + yNext) * cols + x] - data[(z * rows + yPrev) * cols + x]) / (2 * spacingY);
+        const gz = (data[(zNext * rows + y) * cols + x] - data[(zPrev * rows + y) * cols + x]) / (2 * spacingZ);
+        grads[i * 3] = gx;
+        grads[i * 3 + 1] = gy;
+        grads[i * 3 + 2] = gz;
+      }
+    }
+  }
+
+  return { cols, rows, slices, data, grads, spacingX, spacingY, spacingZ };
 }
 
-export function createMipView({ root, volume, window: initialWindow, invert = false, getMode, onWindowChange }) {
+export function createMipView({
+  root,
+  volume,
+  window: initialWindow,
+  invert = false,
+  initialStyle = 'volume',
+  getMode,
+  onWindowChange,
+  onStyleChange,
+}) {
   const canvas = root.querySelector('canvas');
   const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
-  const outSize = coarse ? OUT_SIZE_COARSE : OUT_SIZE_FINE;
+  const outSize = coarse ? OUT_FINE_COARSE : OUT_FINE_FINE;
+  const interactiveSize = Math.max(64, Math.round(outSize * 0.48));
   const vol = downsampleVolume(volume, coarse ? MAX_DIM_COARSE : MAX_DIM_FINE);
 
   let windowWidth = initialWindow?.width ?? 400;
   let windowLevel = initialWindow?.level ?? 40;
   let inverted = invert;
+  let style = initialStyle === 'mip' ? 'mip' : 'volume';
   let yaw = 0.65;
   let pitch = 0.38;
   let drag = null;
   let rafId = 0;
+  let refineTimer = 0;
+  let wantHigh = false;
   let destroyed = false;
 
-  const frame = new ImageData(outSize, outSize);
+  const frameBuffers = new Map();
   const offscreen = document.createElement('canvas');
-  offscreen.width = outSize;
-  offscreen.height = outSize;
   const offCtx = offscreen.getContext('2d');
 
   const physW = vol.cols * vol.spacingX;
@@ -86,10 +134,49 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
   const center = [physW / 2, physH / 2, physD / 2];
   const bounds = [physW, physH, physD];
   const radius = 0.5 * Math.hypot(physW, physH, physD) * 1.02;
-  const step = Math.min(vol.spacingX, vol.spacingY, vol.spacingZ) * 0.9;
+  const step = Math.min(vol.spacingX, vol.spacingY, vol.spacingZ) * 0.85;
+  const cols = vol.cols;
+  const rows = vol.rows;
+  const slices = vol.slices;
+  const sx = vol.spacingX;
+  const sy = vol.spacingY;
+  const sz = vol.spacingZ;
   const data = vol.data;
+  const grads = vol.grads;
 
-  function render() {
+  function frameFor(n) {
+    let frame = frameBuffers.get(n);
+    if (!frame) {
+      frame = new ImageData(n, n);
+      frameBuffers.set(n, frame);
+    }
+    return frame;
+  }
+
+  // Trilinear sample in voxel space (continuous index coordinates).
+  function trilinear(vx, vy, vz) {
+    const x0 = Math.floor(vx);
+    const y0 = Math.floor(vy);
+    const z0 = Math.floor(vz);
+    const fx = vx - x0;
+    const fy = vy - y0;
+    const fz = vz - z0;
+    const xa = x0 < 0 ? 0 : x0 >= cols - 1 ? cols - 1 : x0;
+    const xb = x0 + 1 < 0 ? 0 : x0 + 1 >= cols ? cols - 1 : x0 + 1;
+    const ya = y0 < 0 ? 0 : y0 >= rows - 1 ? rows - 1 : y0;
+    const yb = y0 + 1 < 0 ? 0 : y0 + 1 >= rows ? rows - 1 : y0 + 1;
+    const za = z0 < 0 ? 0 : z0 >= slices - 1 ? slices - 1 : z0;
+    const zb = z0 + 1 < 0 ? 0 : z0 + 1 >= slices ? slices - 1 : z0 + 1;
+    const c00 = data[(za * rows + ya) * cols + xa] * (1 - fx) + data[(za * rows + ya) * cols + xb] * fx;
+    const c01 = data[(za * rows + yb) * cols + xa] * (1 - fx) + data[(za * rows + yb) * cols + xb] * fx;
+    const c10 = data[(zb * rows + ya) * cols + xa] * (1 - fx) + data[(zb * rows + ya) * cols + xb] * fx;
+    const c11 = data[(zb * rows + yb) * cols + xa] * (1 - fx) + data[(zb * rows + yb) * cols + xb] * fx;
+    const c0 = c00 * (1 - fy) + c01 * fy;
+    const c1 = c10 * (1 - fy) + c11 * fy;
+    return c0 * (1 - fz) + c1 * fz;
+  }
+
+  function render(highQuality) {
     if (destroyed) {
       return;
     }
@@ -105,10 +192,18 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
       canvas.width = pixelW;
       canvas.height = pixelH;
     }
+    if (offscreen.width !== 1) {
+      offscreen.width = 1;
+      offscreen.height = 1;
+    }
+
+    const N = highQuality ? outSize : interactiveSize;
+    const frame = frameFor(N);
+    const out = frame.data;
 
     const cp = Math.cos(pitch);
     const dir = [cp * Math.sin(yaw), Math.sin(pitch), cp * Math.cos(yaw)];
-    let right = [dir[2], 0, -dir[0]]; // dir x worldUp(0,1,0) negated sign chosen for natural drag
+    let right = [dir[2], 0, -dir[0]];
     const rLen = Math.hypot(right[0], right[1], right[2]);
     if (rLen < 1e-5) {
       right = [1, 0, 0];
@@ -121,28 +216,33 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
       right[0] * dir[1] - right[1] * dir[0],
     ];
 
-    const out = frame.data;
-    const gain = 255 / Math.max(MIN_WINDOW_WIDTH, windowWidth);
-    const low = windowLevel - windowWidth / 2;
-    const pixelWorld = (2 * radius) / outSize;
-    const half = outSize / 2;
-    const inv = inverted;
-    const cols = vol.cols;
-    const rows = vol.rows;
-    const slices = vol.slices;
-    const sx = vol.spacingX;
-    const sy = vol.spacingY;
-    const sz = vol.spacingZ;
+    // Headlight slightly above/right of the camera for surface shading.
+    const lx = -dir[0] * 0.78 + up[0] * 0.42 + right[0] * 0.46;
+    const ly = -dir[1] * 0.78 + up[1] * 0.42 + right[1] * 0.46;
+    const lz = -dir[2] * 0.78 + up[2] * 0.42 + right[2] * 0.46;
+    const lLen = Math.hypot(lx, ly, lz) || 1;
+    const light = [lx / lLen, ly / lLen, lz / lLen];
 
-    for (let j = 0; j < outSize; j++) {
+    const gain = 1 / Math.max(MIN_WINDOW_WIDTH, windowWidth);
+    const low = windowLevel - windowWidth / 2;
+    // Fit the projected volume box to the view so the anatomy fills the screen.
+    const halfU =
+      0.5 * (Math.abs(right[0]) * physW + Math.abs(right[1]) * physH + Math.abs(right[2]) * physD) * 1.04;
+    const halfV = 0.5 * (Math.abs(up[0]) * physW + Math.abs(up[1]) * physH + Math.abs(up[2]) * physD) * 1.04;
+    const viewHalf = Math.max(halfU, halfV);
+    const pixelWorld = (2 * viewHalf) / N;
+    const half = N / 2;
+    const inv = inverted;
+    const volumeMode = style === 'volume';
+
+    for (let j = 0; j < N; j++) {
       const v = (half - (j + 0.5)) * pixelWorld;
-      for (let i = 0; i < outSize; i++) {
+      for (let i = 0; i < N; i++) {
         const u = ((i + 0.5) - half) * pixelWorld;
         const px = center[0] + right[0] * u + up[0] * v;
         const py = center[1] + right[1] * u + up[1] * v;
         const pz = center[2] + right[2] * u + up[2] * v;
 
-        // Slab intersection of the ray p + t*dir with the volume box.
         let tMin = -radius;
         let tMax = radius;
         let miss = false;
@@ -175,51 +275,92 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
           }
         }
 
-        let best = -Infinity;
+        let gray = 0;
         if (!miss) {
           const count = Math.max(1, Math.ceil((tMax - tMin) / step));
           const dt = (tMax - tMin) / count;
-          let wx = px + dir[0] * tMin;
-          let wy = py + dir[1] * tMin;
-          let wz = pz + dir[2] * tMin;
-          const vx = wx / sx - 0.5;
-          const vy = wy / sy - 0.5;
-          const vz = wz / sz - 0.5;
+          let cx = (px + dir[0] * tMin) / sx - 0.5;
+          let cy = (py + dir[1] * tMin) / sy - 0.5;
+          let cz = (pz + dir[2] * tMin) / sz - 0.5;
           const dvx = (dir[0] * dt) / sx;
           const dvy = (dir[1] * dt) / sy;
           const dvz = (dir[2] * dt) / sz;
-          let cx = vx;
-          let cy = vy;
-          let cz = vz;
-          for (let k = 0; k <= count; k++) {
-            const ix = Math.round(cx);
-            const iy = Math.round(cy);
-            const iz = Math.round(cz);
-            if (ix >= 0 && ix < cols && iy >= 0 && iy < rows && iz >= 0 && iz < slices) {
-              const val = data[(iz * rows + iy) * cols + ix];
-              if (val > best) {
-                best = val;
+
+          if (!volumeMode) {
+            let best = -Infinity;
+            for (let k = 0; k <= count; k++) {
+              const ix = Math.round(cx);
+              const iy = Math.round(cy);
+              const iz = Math.round(cz);
+              if (ix >= 0 && ix < cols && iy >= 0 && iy < rows && iz >= 0 && iz < slices) {
+                const val = data[(iz * rows + iy) * cols + ix];
+                if (val > best) {
+                  best = val;
+                }
               }
+              cx += dvx;
+              cy += dvy;
+              cz += dvz;
             }
-            cx += dvx;
-            cy += dvy;
-            cz += dvz;
+            if (best !== -Infinity) {
+              gray = clamp((best - low) * gain * 255, 0, 255);
+            }
+          } else {
+            const threshold = low + VOLUME_T0 * windowWidth;
+            const range = Math.max(1, (VOLUME_T1 - VOLUME_T0) * windowWidth);
+            let accR = 0;
+            let accA = 0;
+            for (let k = 0; k <= count; k++) {
+              const ix = Math.round(cx);
+              const iy = Math.round(cy);
+              const iz = Math.round(cz);
+              if (ix >= 0 && ix < cols && iy >= 0 && iy < rows && iz >= 0 && iz < slices) {
+                const nearest = data[(iz * rows + iy) * cols + ix];
+                if (nearest >= threshold) {
+                  const val = trilinear(cx, cy, cz);
+                  if (val >= threshold) {
+                    const alpha = clamp((val - threshold) / range, 0, 1) * VOLUME_OPACITY;
+                    if (alpha > 0.002) {
+                      const gi = (iz * rows + iy) * cols + ix;
+                      let nx = grads[gi * 3];
+                      let ny = grads[gi * 3 + 1];
+                      let nz = grads[gi * 3 + 2];
+                      const nLen = Math.hypot(nx, ny, nz) || 1;
+                      // Outward normal points toward lower density.
+                      nx = -nx / nLen;
+                      ny = -ny / nLen;
+                      nz = -nz / nLen;
+                      const lambert = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2]);
+                      const shade = 0.28 + 0.72 * lambert;
+                      const base = clamp((val - low) * gain * 255, 0, 255);
+                      accR += (1 - accA) * alpha * base * shade;
+                      accA += (1 - accA) * alpha;
+                      if (accA >= VOLUME_EARLY_EXIT) {
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+              cx += dvx;
+              cy += dvy;
+              cz += dvz;
+            }
+            gray = clamp(accR, 0, 255);
+          }
+          if (inv) {
+            gray = 255 - gray;
           }
         }
 
-        const o = (j * outSize + i) * 4;
-        if (best === -Infinity) {
-          out[o] = out[o + 1] = out[o + 2] = 0;
-        } else {
-          let g = Math.round((best - low) * gain);
-          g = g < 0 ? 0 : g > 255 ? 255 : g;
-          g = inv ? 255 - g : g;
-          out[o] = out[o + 1] = out[o + 2] = g;
-        }
+        const o = (j * N + i) * 4;
+        out[o] = out[o + 1] = out[o + 2] = Math.round(gray);
         out[o + 3] = 255;
       }
     }
 
+    offscreen.width = N;
+    offscreen.height = N;
     offCtx.putImageData(frame, 0, 0);
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -230,16 +371,32 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
     const oy = (cssH - side) / 2;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(offscreen, 0, 0, outSize, outSize, ox, oy, side, side);
+    ctx.drawImage(offscreen, 0, 0, N, N, ox, oy, side, side);
   }
 
-  function schedule() {
-    if (rafId || destroyed) {
+  // high=true renders at full size; high=false renders fast and refines after a short idle.
+  function schedule(high = true) {
+    if (destroyed) {
+      return;
+    }
+    if (high) {
+      wantHigh = true;
+      clearTimeout(refineTimer);
+      refineTimer = 0;
+    } else if (!refineTimer) {
+      refineTimer = setTimeout(() => {
+        refineTimer = 0;
+        schedule(true);
+      }, REFINE_DELAY_MS);
+    }
+    if (rafId) {
       return;
     }
     rafId = requestAnimationFrame(() => {
       rafId = 0;
-      render();
+      const highQuality = wantHigh;
+      wantHigh = false;
+      render(highQuality);
     });
   }
 
@@ -247,7 +404,17 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
     windowWidth = Math.max(MIN_WINDOW_WIDTH, width);
     windowLevel = level;
     onWindowChange?.(windowWidth, windowLevel);
-    schedule();
+    schedule(false);
+  }
+
+  function setStyle(next) {
+    const value = next === 'mip' ? 'mip' : 'volume';
+    if (value === style) {
+      return;
+    }
+    style = value;
+    onStyleChange?.(style);
+    schedule(true);
   }
 
   function onPointerDown(event) {
@@ -284,7 +451,7 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
     }
     yaw = drag.yaw + dx * ROTATE_SENSITIVITY;
     pitch = clamp(drag.pitch + dy * ROTATE_SENSITIVITY, -MAX_PITCH, MAX_PITCH);
-    schedule();
+    schedule(false);
   }
 
   function onPointerUp(event) {
@@ -293,12 +460,13 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
     }
     canvas.releasePointerCapture?.(event.pointerId);
     drag = null;
+    schedule(true);
   }
 
   function onWheel(event) {
     event.preventDefault();
-    yaw += (event.deltaY > 0 ? 1 : -1) * 0.12;
-    schedule();
+    yaw += (event.deltaY > 0 ? 1 : -1) * ROTATE_STEP_YAW;
+    schedule(false);
   }
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -307,9 +475,10 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
-  const observer = new ResizeObserver(() => schedule());
+  const observer = new ResizeObserver(() => schedule(true));
   observer.observe(root);
-  schedule();
+  onStyleChange?.(style);
+  schedule(true);
   onWindowChange?.(windowWidth, windowLevel);
 
   return {
@@ -318,13 +487,17 @@ export function createMipView({ root, volume, window: initialWindow, invert = fa
     getInvert: () => inverted,
     setInvert(value) {
       inverted = Boolean(value);
-      schedule();
+      schedule(true);
     },
+    getStyle: () => style,
+    setStyle,
+    toggleStyle: () => setStyle(style === 'volume' ? 'mip' : 'volume'),
     getCanvas: () => canvas,
-    render: schedule,
+    render: () => schedule(true),
     destroy() {
       destroyed = true;
       cancelAnimationFrame(rafId);
+      clearTimeout(refineTimer);
       observer.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
