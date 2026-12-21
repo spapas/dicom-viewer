@@ -9,6 +9,8 @@ const TOAST_MS = 2800;
 const UNKNOWN_PATIENT = 'Άγνωστος ασθενής';
 const DEFAULT_SERIES_LABEL = 'Σειρά';
 const THUMB_CONCURRENCY = 2;
+const SLICE_DEBOUNCE_MS = 50;
+const FALLBACK_THUMB_H = 46;
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -35,6 +37,9 @@ const els = {
   counter: $('overlay-tr'),
   windowInfo: $('overlay-bl'),
   zoomInfo: $('overlay-br'),
+  sliceSlider: $('slice-slider'),
+  sliceThumb: $('slice-thumb'),
+  sliceBubble: $('slice-bubble'),
   busy: $('busy'),
   busyText: $('busy-text'),
   toast: $('toast'),
@@ -48,6 +53,9 @@ const state = {
   loadToken: 0,
   thumbJob: null,
   toastTimer: null,
+  sliceDragId: null,
+  slicePending: null,
+  sliceTimer: null,
 };
 
 /* ---------- Overlay + status ---------- */
@@ -68,6 +76,144 @@ function renderOverlay() {
   els.counter.textContent = view.total ? `${view.index + 1} / ${view.total}` : '0 / 0';
   els.windowInfo.textContent = `W ${Math.round(view.width)}  L ${Math.round(view.level)}`;
   els.zoomInfo.textContent = `${view.zoom.toFixed(1)}×`;
+
+  // While scrubbing the slider, the preview stays under the finger until release.
+  if (state.sliceDragId === null) {
+    updateSliceSlider(view.index + 1, view.total);
+  }
+}
+
+/* ---------- Right-side slice scrubber ---------- */
+
+function thumbHeight() {
+  return els.sliceThumb.offsetHeight || FALLBACK_THUMB_H;
+}
+
+// Thumb and bubble are vertically centered on the given percentage of the usable rail.
+function positionSliceThumb(zeroBased, total) {
+  const rect = els.sliceSlider.getBoundingClientRect();
+  if (!rect.height) {
+    return;
+  }
+  const thumb = thumbHeight();
+  const usable = Math.max(1, rect.height - thumb);
+  const ratio = total > 1 ? zeroBased / (total - 1) : 0;
+  const centerY = thumb / 2 + ratio * usable;
+  els.sliceThumb.style.top = `${centerY}px`;
+  els.sliceBubble.style.top = `${centerY}px`;
+  els.sliceBubble.textContent = `${zeroBased + 1}/${total}`;
+}
+
+function updateSliceSlider(index, total) {
+  if (!total || total <= 1) {
+    els.sliceSlider.hidden = true;
+    return;
+  }
+  els.sliceSlider.hidden = false;
+  els.sliceSlider.dataset.total = String(total);
+  els.sliceSlider.dataset.index = String(index - 1);
+  els.sliceSlider.setAttribute('aria-valuemin', '1');
+  els.sliceSlider.setAttribute('aria-valuemax', String(total));
+  els.sliceSlider.setAttribute('aria-valuenow', String(index));
+  positionSliceThumb(index - 1, total);
+}
+
+function sliderIndexFromY(clientY) {
+  const rect = els.sliceSlider.getBoundingClientRect();
+  const total = Number(els.sliceSlider.dataset.total || 0);
+  const thumb = thumbHeight();
+  const usable = Math.max(1, rect.height - thumb);
+  const ratio = Math.min(1, Math.max(0, (clientY - rect.top - thumb / 2) / usable));
+  return Math.round(ratio * Math.max(0, total - 1));
+}
+
+function applyPendingSlice() {
+  clearTimeout(state.sliceTimer);
+  state.sliceTimer = null;
+  if (state.slicePending === null) {
+    return;
+  }
+  const target = state.slicePending;
+  state.slicePending = null;
+  viewer.setSlice(target);
+}
+
+function previewSlice(zeroBased, total) {
+  positionSliceThumb(zeroBased, total);
+  els.sliceSlider.dataset.index = String(zeroBased);
+  els.sliceSlider.setAttribute('aria-valuenow', String(zeroBased + 1));
+  state.slicePending = zeroBased;
+  clearTimeout(state.sliceTimer);
+  state.sliceTimer = setTimeout(applyPendingSlice, SLICE_DEBOUNCE_MS);
+}
+
+function slicePointerDown(event) {
+  const total = Number(els.sliceSlider.dataset.total || 0);
+  if (total <= 1 || (event.pointerType === 'mouse' && event.button !== 0)) {
+    return;
+  }
+  event.preventDefault();
+  hideTermTip();
+  state.sliceDragId = event.pointerId;
+  els.sliceSlider.classList.add('dragging');
+  els.sliceSlider.setPointerCapture?.(event.pointerId);
+  previewSlice(sliderIndexFromY(event.clientY), total);
+}
+
+function slicePointerMove(event) {
+  if (state.sliceDragId !== event.pointerId) {
+    return;
+  }
+  event.preventDefault();
+  const total = Number(els.sliceSlider.dataset.total || 0);
+  previewSlice(sliderIndexFromY(event.clientY), total);
+}
+
+function slicePointerUp(event) {
+  if (state.sliceDragId !== event.pointerId) {
+    return;
+  }
+  state.sliceDragId = null;
+  els.sliceSlider.releasePointerCapture?.(event.pointerId);
+  const total = Number(els.sliceSlider.dataset.total || 0);
+  previewSlice(sliderIndexFromY(event.clientY), total);
+  applyPendingSlice();
+  els.sliceSlider.classList.remove('dragging');
+}
+
+function slicePointerCancel(event) {
+  if (state.sliceDragId !== event.pointerId) {
+    return;
+  }
+  state.sliceDragId = null;
+  els.sliceSlider.releasePointerCapture?.(event.pointerId);
+  els.sliceSlider.classList.remove('dragging');
+  applyPendingSlice();
+}
+
+function sliceKeyDown(event) {
+  const total = Number(els.sliceSlider.dataset.total || 0);
+  if (total <= 1) {
+    return;
+  }
+  const current = Number(els.sliceSlider.dataset.index || 0);
+  let next = null;
+  if (event.key === 'ArrowUp' || event.key === 'ArrowRight') {
+    next = Math.min(total - 1, current + 1);
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') {
+    next = Math.max(0, current - 1);
+  } else if (event.key === 'Home') {
+    next = 0;
+  } else if (event.key === 'End') {
+    next = total - 1;
+  }
+  if (next === null) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  previewSlice(next, total);
+  applyPendingSlice();
 }
 
 function setStudyInfo(series) {
@@ -498,6 +644,12 @@ function closeStudy() {
   els.counter.textContent = '0 / 0';
   els.windowInfo.textContent = 'W — L —';
   els.zoomInfo.textContent = '1.0×';
+  clearTimeout(state.sliceTimer);
+  state.sliceTimer = null;
+  state.slicePending = null;
+  state.sliceDragId = null;
+  els.sliceSlider.classList.remove('dragging');
+  els.sliceSlider.hidden = true;
   hideBusy();
   hideTermTip();
   if (!els.sheet.hidden) {
@@ -574,6 +726,12 @@ function bindUi() {
   for (const button of document.querySelectorAll('.mode-btn')) {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   }
+
+  els.sliceSlider.addEventListener('pointerdown', slicePointerDown);
+  els.sliceSlider.addEventListener('pointermove', slicePointerMove);
+  els.sliceSlider.addEventListener('pointerup', slicePointerUp);
+  els.sliceSlider.addEventListener('pointercancel', slicePointerCancel);
+  els.sliceSlider.addEventListener('keydown', sliceKeyDown);
 
   // Desktop convenience: drag & drop files onto the window.
   window.addEventListener('dragover', (event) => event.preventDefault());

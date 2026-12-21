@@ -173,6 +173,19 @@ export function resetView() {
   scheduleChange();
 }
 
+// Jump directly to a slice index (0-based).
+export function setSlice(index) {
+  if (!viewport) {
+    return;
+  }
+  const imageIds = viewport.getImageIds();
+  if (!imageIds.length) {
+    return;
+  }
+  const target = clamp(Math.round(index), 0, imageIds.length - 1);
+  viewport.setImageIdIndex(target).catch(() => {});
+}
+
 export function getState() {
   if (!viewport) {
     return { index: 0, total: 0, zoom: 1, ...getWindow() };

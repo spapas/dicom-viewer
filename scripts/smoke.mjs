@@ -175,6 +175,7 @@ try {
   }));
   console.log('CT state:', JSON.stringify(info));
   assert(info.counter === '1 / 1', 'CT series shows 1 slice');
+  assert(await page.locator('#slice-slider').isHidden(), 'slice slider hidden for single-slice series');
   assert(info.canvas && info.canvas.w > 0 && info.canvas.h > 0, 'canvas has size');
   assert(/W \d+/.test(info.wl) && /L -?\d+/.test(info.wl), 'W/L overlay numeric');
   await page.screenshot({ path: join(SHOT_DIR, 'shot-ct.png') });
@@ -341,25 +342,102 @@ try {
     assert(sliceInfo.option.includes('AXIAL TEST'), 'thumbnail card shows series description');
     assert(sliceInfo.patient === 'Test Multi Slice', 'PN formatted');
 
-    // Scroll mode drag up -> advances slices.
+    // Slider visible on multi-slice series with matching bubble position.
+    const sliderInfo = await page.evaluate(() => {
+      const slider = document.getElementById('slice-slider');
+      return {
+        hidden: slider.hidden,
+        bubble: document.getElementById('slice-bubble').textContent,
+        valueNow: slider.getAttribute('aria-valuenow'),
+        valueMax: slider.getAttribute('aria-valuemax'),
+      };
+    });
+    console.log('slider:', JSON.stringify(sliderInfo));
+    assert(
+      !sliderInfo.hidden && sliderInfo.bubble === '13/24' && sliderInfo.valueNow === '13' && sliderInfo.valueMax === '24',
+      'slice slider shows current position on multi-slice series',
+    );
+
+    // Scroll mode drag up -> advances slices (slider bubble follows).
     await page.locator('.mode-btn[data-mode="scroll"]').click();
     await page.mouse.move(cx, cy);
     await page.mouse.down();
     await page.mouse.move(cx, cy - 80, { steps: 10 });
     await page.mouse.up();
-    await page.waitForFunction(() => document.getElementById('overlay-tr').textContent === '23 / 24', null, {
-      timeout: 10000,
-    });
+    await page.waitForFunction(
+      () =>
+        document.getElementById('overlay-tr').textContent === '23 / 24' &&
+        document.getElementById('slice-bubble').textContent === '23/24',
+      null,
+      { timeout: 10000 },
+    );
     console.log('ok - drag scroll advances slices to 23 / 24');
 
     // Mouse wheel up (headless scales delta to 60 per notch) -> goes back 4 slices.
     for (let i = 0; i < 4; i++) {
       await page.mouse.wheel(0, -150);
     }
-    await page.waitForFunction(() => document.getElementById('overlay-tr').textContent === '19 / 24', null, {
-      timeout: 10000,
-    });
+    await page.waitForFunction(
+      () =>
+        document.getElementById('overlay-tr').textContent === '19 / 24' &&
+        document.getElementById('slice-bubble').textContent === '19/24',
+      null,
+      { timeout: 10000 },
+    );
     console.log('ok - wheel scroll goes back to 19 / 24');
+
+    // Slider drag -> jump directly to slice 15/24.
+    const THUMB_H = 46;
+    const sliderBox = await page.locator('#slice-slider').boundingBox();
+    const sx = sliderBox.x + sliderBox.width / 2;
+    const yForSlice = (oneBased, total) =>
+      sliderBox.y + THUMB_H / 2 + ((oneBased - 1) / (total - 1)) * (sliderBox.height - THUMB_H);
+    await page.mouse.move(sx, yForSlice(19, 24));
+    await page.mouse.down();
+    await page.mouse.move(sx, yForSlice(15, 24), { steps: 8 });
+    const midDrag = await page.evaluate(() => document.getElementById('slice-bubble').textContent);
+    await page.mouse.up();
+    await page.waitForFunction(
+      () =>
+        document.getElementById('overlay-tr').textContent === '15 / 24' &&
+        document.getElementById('slice-bubble').textContent === '15/24',
+      null,
+      { timeout: 10000 },
+    );
+    console.log('ok - slider drag jumps to 15 / 24 (preview:', midDrag + ')');
+
+    // Tap near top of track -> slice 1/24.
+    await page.mouse.click(sx, yForSlice(1, 24));
+    await page.waitForFunction(
+      () =>
+        document.getElementById('overlay-tr').textContent === '1 / 24' &&
+        document.getElementById('slice-bubble').textContent === '1/24',
+      null,
+      { timeout: 10000 },
+    );
+    console.log('ok - slider tap jumps to 1 / 24');
+
+    // Touch drag on the slider via CDP (mobile path).
+    const cdpSlider = await context.newCDPSession(page);
+    const sendTouch = (type, x, y) =>
+      cdpSlider.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }],
+      });
+    await sendTouch('touchStart', sx, yForSlice(1, 24));
+    for (let i = 1; i <= 5; i++) {
+      await sendTouch('touchMove', sx, yForSlice(1 + i * 2, 24));
+      await page.waitForTimeout(25);
+    }
+    await sendTouch('touchEnd', sx, yForSlice(11, 24));
+    await page.waitForFunction(
+      () =>
+        document.getElementById('overlay-tr').textContent === '11 / 24' &&
+        document.getElementById('slice-bubble').textContent === '11/24',
+      null,
+      { timeout: 10000 },
+    );
+    console.log('ok - touch drag on slider jumps to 11 / 24');
 
     await page.screenshot({ path: join(SHOT_DIR, 'shot-series24.png') });
   }
