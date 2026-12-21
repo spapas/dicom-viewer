@@ -681,6 +681,14 @@ export function createMprView({
       pending.points = [];
       redraw({});
     },
+    undoLastMeasurement() {
+      if (pending.points.length) {
+        pending.points.pop();
+      } else {
+        measurements.pop();
+      }
+      redraw({});
+    },
     getMeasurements: () =>
       measurements.map((item) => ({
         type: item.type,

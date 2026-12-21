@@ -513,6 +513,27 @@ try {
     });
     const angleText = await page.locator('#measure-layer text').nth(1).textContent();
     assert(/^\d+°$/.test(angleText), `angle measurement shows degrees (${angleText})`);
+
+    // --- Circular ROI with HU statistics ---
+    await page.locator('.mode-btn[data-mode="roi"]').click();
+    const roiCenter = pt(0.5, 0.52);
+    const roiEdge = pt(0.58, 0.52);
+    await page.mouse.move(...roiCenter);
+    await page.mouse.down();
+    await page.mouse.move(...roiEdge, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer text').length >= 4, null, {
+      timeout: 5000,
+    });
+    const roiLabels = (await page.locator('#measure-layer text').allTextContents()).filter((t) => /ROI/.test(t) || /cm²/.test(t));
+    console.log('ROI labels:', JSON.stringify(roiLabels));
+    assert(
+      roiLabels.length === 2 &&
+        /^ROI -?\d+( HU)? ± \d+$/.test(roiLabels[0]) &&
+        /^min -?\d+ · max -?\d+ · \d+\.\d+ cm²$/.test(roiLabels[1]),
+      'circular ROI shows mean/SD/min/max/area',
+    );
+    assert((await page.locator('#measure-layer circle').count()) >= 2, 'ROI circle drawn on overlay');
     await page.screenshot({ path: join(SHOT_DIR, 'shot-measurements.png') });
 
     // --- Export measurements JSON + image PNG (stack view) ---
@@ -524,15 +545,25 @@ try {
     ]);
     const jsonPath = await jsonDownload.path();
     const exported = JSON.parse(await readFile(jsonPath, 'utf8'));
-    console.log('exported json:', jsonDownload.suggestedFilename(), exported.view, exported.measurements.length);
+    console.log(
+      'exported json:',
+      jsonDownload.suggestedFilename(),
+      exported.view,
+      exported.measurements.length,
+      'rois:',
+      exported.rois?.length,
+    );
     assert(
       exported.view === 'stack' &&
         exported.measurements.length === 2 &&
         exported.measurements[0].type === 'distance' &&
         /mm$/.test(exported.measurements[0].value) &&
         exported.measurements[1].type === 'angle' &&
-        /°$/.test(exported.measurements[1].value),
-      'export JSON contains stack measurements',
+        /°$/.test(exported.measurements[1].value) &&
+        exported.rois?.length === 1 &&
+        Number.isFinite(exported.rois[0].mean) &&
+        exported.rois[0].areaCm2 > 0,
+      'export JSON contains stack measurements and ROI stats',
     );
     await page.locator('#export-btn').click();
     await page.waitForSelector('#sheet:not([hidden])');
@@ -548,6 +579,20 @@ try {
       'export PNG downloads a valid image',
     );
 
+    // --- Undo removes the last overlays one by one ---
+    await page.locator('#undo-btn').click();
+    await page.locator('#undo-btn').click();
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('#measure-layer text')].every((t) => !/mm$|°$/.test(t.textContent)),
+      null,
+      { timeout: 5000 },
+    );
+    console.log('ok - undo removes last measurements');
+    await page.locator('#undo-btn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer circle').length === 0, null, {
+      timeout: 5000,
+    });
+    console.log('ok - undo removes ROI');
     await page.locator('#clear-measure-btn').click();
     assert((await page.locator('#measure-layer text').count()) === 0, 'clear measurements removes overlays');
 
@@ -718,6 +763,13 @@ try {
       styleBefore === 'Volume' && styleAfter === '3D MIP',
       `3D style toggles between shaded volume and MIP (${styleBefore} -> ${styleAfter})`,
     );
+    const zoomBefore = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    await page.locator('#mip-zoom-in').click();
+    await page.waitForTimeout(600);
+    const zoomAfter = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    assert(zoomBefore !== zoomAfter, '3D zoom button changes the view');
+    await page.locator('#mip-reset-btn').click();
+    await page.waitForTimeout(400);
     await page.locator('#mip-btn').click();
     await page.waitForFunction(() => !document.body.classList.contains('mip-mode'), null, { timeout: 10000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();
@@ -815,8 +867,9 @@ try {
   await page.waitForSelector('#pacs-url');
   assert(
     (await page.locator('#pacs-connect-btn').count()) === 1 &&
+      (await page.locator('#pacs-token').count()) === 1 &&
       (await page.locator('#pacs-url').getAttribute('placeholder')) === 'https://server/dicomweb',
-    'PACS sheet exposes URL input and search button',
+    'PACS sheet exposes URL, token input and search button',
   );
   await page.locator('#sheet-close').click();
   await page.waitForSelector('#sheet', { state: 'hidden' });

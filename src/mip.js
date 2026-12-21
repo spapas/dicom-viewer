@@ -118,7 +118,11 @@ export function createMipView({
   let style = initialStyle === 'mip' ? 'mip' : 'volume';
   let yaw = 0.65;
   let pitch = 0.38;
+  let zoom = 1;
+  let panU = 0;
+  let panV = 0;
   let drag = null;
+  const pointers = new Map();
   let rafId = 0;
   let refineTimer = 0;
   let wantHigh = false;
@@ -232,13 +236,14 @@ export function createMipView({
     const viewHalf = Math.max(halfU, halfV);
     const pixelWorld = (2 * viewHalf) / N;
     const half = N / 2;
+    const invZoom = 1 / zoom;
     const inv = inverted;
     const volumeMode = style === 'volume';
 
     for (let j = 0; j < N; j++) {
-      const v = (half - (j + 0.5)) * pixelWorld;
+      const v = (half - (j + 0.5)) * pixelWorld * invZoom + panV;
       for (let i = 0; i < N; i++) {
-        const u = ((i + 0.5) - half) * pixelWorld;
+        const u = ((i + 0.5) - half) * pixelWorld * invZoom + panU;
         const px = center[0] + right[0] * u + up[0] * v;
         const py = center[1] + right[1] * u + up[1] * v;
         const pz = center[2] + right[2] * u + up[2] * v;
@@ -417,12 +422,30 @@ export function createMipView({
     schedule(true);
   }
 
+  function pinchState() {
+    const pts = [...pointers.values()];
+    if (pts.length < 2) {
+      return null;
+    }
+    const [a, b] = pts;
+    return {
+      dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+  }
+
   function onPointerDown(event) {
     if (event.pointerType === 'mouse' && event.button !== 0) {
       return;
     }
     event.preventDefault();
     canvas.setPointerCapture?.(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size >= 2) {
+      const pinch = pinchState();
+      drag = { kind: 'pinch', pinch, zoom, panU, panV };
+      return;
+    }
     const kind = getMode?.() === 'window' ? 'window' : 'rotate';
     drag = {
       id: event.pointerId,
@@ -437,10 +460,26 @@ export function createMipView({
   }
 
   function onPointerMove(event) {
-    if (!drag || drag.id !== event.pointerId) {
+    if (!pointers.has(event.pointerId)) {
       return;
     }
     event.preventDefault();
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (drag?.kind === 'pinch') {
+      const pinch = pinchState();
+      if (!pinch) {
+        return;
+      }
+      zoom = clamp(drag.zoom * (pinch.dist / drag.pinch.dist), 0.6, 5);
+      const scale = (2 * radius) / Math.max(1, Math.min(root.clientWidth, root.clientHeight)) / drag.zoom;
+      panU = drag.panU - (pinch.mid.x - drag.pinch.mid.x) * scale;
+      panV = drag.panV + (pinch.mid.y - drag.pinch.mid.y) * scale;
+      schedule(false);
+      return;
+    }
+    if (!drag || drag.id !== event.pointerId) {
+      return;
+    }
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
     if (drag.kind === 'window') {
@@ -455,17 +494,34 @@ export function createMipView({
   }
 
   function onPointerUp(event) {
-    if (!drag || drag.id !== event.pointerId) {
+    if (!pointers.has(event.pointerId)) {
       return;
     }
     canvas.releasePointerCapture?.(event.pointerId);
-    drag = null;
-    schedule(true);
+    pointers.delete(event.pointerId);
+    if (pointers.size === 0) {
+      drag = null;
+      schedule(true);
+      return;
+    }
+    if (pointers.size === 1) {
+      const remaining = [...pointers.entries()][0];
+      drag = {
+        id: remaining[0],
+        kind: getMode?.() === 'window' ? 'window' : 'rotate',
+        x: remaining[1].x,
+        y: remaining[1].y,
+        width: windowWidth,
+        level: windowLevel,
+        yaw,
+        pitch,
+      };
+    }
   }
 
   function onWheel(event) {
     event.preventDefault();
-    yaw += (event.deltaY > 0 ? 1 : -1) * ROTATE_STEP_YAW;
+    zoom = clamp(zoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.6, 5);
     schedule(false);
   }
 
@@ -492,6 +548,18 @@ export function createMipView({
     getStyle: () => style,
     setStyle,
     toggleStyle: () => setStyle(style === 'volume' ? 'mip' : 'volume'),
+    zoomBy(factor) {
+      zoom = clamp(zoom * factor, 0.6, 5);
+      schedule(true);
+    },
+    resetView() {
+      zoom = 1;
+      panU = 0;
+      panV = 0;
+      yaw = 0.65;
+      pitch = 0.38;
+      schedule(true);
+    },
     getCanvas: () => canvas,
     render: () => schedule(true),
     destroy() {

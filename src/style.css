@@ -572,7 +572,8 @@ body:not(.has-study) .slice-slider {
 }
 
 /* PACS / DICOMweb sheet */
-#pacs-url {
+#pacs-url,
+#pacs-token {
   width: 100%;
   height: 42px;
   padding: 0 12px;
@@ -584,9 +585,21 @@ body:not(.has-study) .slice-slider {
   font-size: 0.9rem;
 }
 
-#pacs-url:focus {
+#pacs-url:focus,
+#pacs-token:focus {
   border-color: var(--accent);
   outline: none;
+}
+
+.pacs-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pacs-history .pacs-item {
+  padding: 7px 10px;
+  font-size: 0.78rem;
 }
 
 .pacs-status {
@@ -1058,6 +1071,57 @@ body.mpr-mode #overlay-bl {
 
 .mip-style-btn:active {
   background: #1c2938;
+}
+
+.mip-zoom {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transform: translateY(-50%);
+}
+
+.mip-zoom button {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: rgba(11, 17, 24, 0.82);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mip-zoom button:active {
+  background: #1c2938;
+}
+
+#offline-badge {
+  position: absolute;
+  top: calc(8px + var(--safe-top));
+  left: 50%;
+  z-index: 9;
+  display: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(58, 42, 18, 0.92);
+  color: #f5c26b;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+body.offline #offline-badge {
+  display: block;
 }
 
 body.mip-mode #viewport,

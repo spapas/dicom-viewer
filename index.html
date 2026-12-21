@@ -66,7 +66,13 @@
           <canvas id="mip-canvas"></canvas>
           <span class="mip-label">3D Volume</span>
           <button id="mip-style-btn" class="mip-style-btn" type="button">Volume</button>
+          <div class="mip-zoom">
+            <button id="mip-zoom-in" type="button" aria-label="Zoom in">+</button>
+            <button id="mip-zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button id="mip-reset-btn" type="button" aria-label="Reset 3D view">⟲</button>
+          </div>
         </div>
+        <div id="offline-badge" data-i18n="status.offline">Εκτός σύνδεσης</div>
 
         <button id="focus-exit" type="button" aria-label="Έξοδος από πλήρη προβολή" data-i18n="focus.exit">Έξοδος</button>
 
@@ -127,6 +133,8 @@
           <button class="mode-btn" data-mode="pan" aria-pressed="false" data-i18n="mode.pan">Μετακίνηση</button>
           <button class="mode-btn" data-mode="distance" aria-pressed="false" data-i18n="mode.distance">Απόσταση</button>
           <button class="mode-btn" data-mode="angle" aria-pressed="false" data-i18n="mode.angle">Γωνία</button>
+          <button class="mode-btn" data-mode="roi" aria-pressed="false" data-i18n="mode.roi">ROI</button>
+          <button id="undo-btn" class="mode-btn" type="button" data-i18n="mode.undo">Αναίρεση</button>
           <button id="mpr-btn" class="mode-btn" type="button" aria-pressed="false">MPR</button>
           <button id="mip-btn" class="mode-btn" type="button" aria-pressed="false">3D</button>
           <button id="cine-btn" class="mode-btn" type="button" aria-pressed="false">Cine</button>
@@ -137,6 +145,7 @@
           <button id="clear-measure-btn" class="mode-btn" type="button" data-i18n="mode.clear">Καθαρισμός</button>
           <button id="export-btn" class="mode-btn" type="button" data-i18n="mode.export">Εξαγωγή</button>
           <button id="lang-btn" class="mode-btn" type="button" data-i18n-aria="lang.switch" data-i18n-title="lang.switch">EN</button>
+          <button id="install-btn" class="mode-btn" type="button" hidden data-i18n="mode.install">Εγκατάσταση</button>
           <button id="focus-btn" class="mode-btn" type="button" data-i18n="mode.focus">Πλήρης</button>
         </div>
       </nav>

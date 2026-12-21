@@ -1,5 +1,5 @@
 import { RenderingEngine, Enums, init as coreInit, cache, utilities } from '@cornerstonejs/core';
-import { init as dicomLoaderInit, wadouri } from '@cornerstonejs/dicom-image-loader';
+import { init as dicomLoaderInit, wadouri, internal as dicomInternal } from '@cornerstonejs/dicom-image-loader';
 
 const ENGINE_ID = 'dicom-viewer';
 const VIEWPORT_ID = 'main-viewport';
@@ -303,6 +303,108 @@ export function setSlice(index) {
   }
   const target = clamp(Math.round(index), 0, imageIds.length - 1);
   viewport.setImageIdIndex(target).catch(() => {});
+}
+
+// Extra HTTP headers (e.g. Authorization) for WADO-RS/PACS frame requests.
+export function setAuthHeaders(headers) {
+  const merged = { ...(headers ?? {}) };
+  dicomInternal.setOptions({
+    beforeSend: async () => merged,
+  });
+}
+
+// Client coordinates -> continuous pixel index on the current slice.
+export function clientToIndex(clientX, clientY) {
+  const world = clientToWorld(clientX, clientY);
+  const info = viewport?.getImageData?.();
+  if (!world || !info?.imageData) {
+    return null;
+  }
+  try {
+    const index = utilities.transformWorldToIndexContinuous(info.imageData, world);
+    return [index[0], index[1]];
+  } catch {
+    return null;
+  }
+}
+
+// Pixel index on the current slice -> CSS coordinates relative to the viewport element.
+export function indexToViewport(index) {
+  const info = viewport?.getImageData?.();
+  if (!info?.imageData) {
+    return null;
+  }
+  try {
+    const world = utilities.transformIndexToWorld(info.imageData, [index[0], index[1], 0]);
+    return worldToViewport(world);
+  } catch {
+    return null;
+  }
+}
+
+// Mean / SD / min / max (HU on CT, signal otherwise) and area inside a pixel-space circle.
+export function sampleCircleStats(cx, cy, radius) {
+  const info = viewport?.getImageData?.();
+  const scalar = info?.scalarData;
+  if (!scalar) {
+    return null;
+  }
+  const [cols, rows] = info.dimensions;
+  const preScaled = info.preScale?.scaled === true;
+  let slope = 1;
+  let intercept = 0;
+  if (!preScaled) {
+    const image = viewport.getCornerstoneImage?.();
+    slope = image?.slope ?? 1;
+    intercept = image?.intercept ?? 0;
+  }
+  const x0 = Math.max(0, Math.floor(cx - radius));
+  const x1 = Math.min(cols - 1, Math.ceil(cx + radius));
+  const y0 = Math.max(0, Math.floor(cy - radius));
+  const y1 = Math.min(rows - 1, Math.ceil(cy + radius));
+  const r2 = radius * radius;
+  let count = 0;
+  let sum = 0;
+  let sumSq = 0;
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let y = y0; y <= y1; y++) {
+    const dxY = y - cy;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx;
+      if (dx * dx + dxY * dxY > r2) {
+        continue;
+      }
+      const value = scalar[y * cols + x] * slope + intercept;
+      count++;
+      sum += value;
+      sumSq += value * value;
+      if (value < min) {
+        min = value;
+      }
+      if (value > max) {
+        max = value;
+      }
+    }
+  }
+  if (!count) {
+    return null;
+  }
+  const mean = sum / count;
+  const sd = Math.sqrt(Math.max(0, sumSq / count - mean * mean));
+  const spacing = info.spacing ?? [1, 1, 1];
+  const areaCm2 = (Math.PI * radius * radius * Math.abs(spacing[0] * spacing[1])) / 100;
+  const modality = viewport.modality || '';
+  return {
+    mean,
+    sd,
+    min,
+    max,
+    count,
+    areaCm2,
+    unit: modality === 'CT' ? 'HU' : '',
+  };
 }
 
 // Render the current slice with its window/level, invert and 90° rotation/flip into a plain canvas.
