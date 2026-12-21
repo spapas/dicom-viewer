@@ -1,0 +1,188 @@
+import { RenderingEngine, Enums, init as coreInit, cache } from '@cornerstonejs/core';
+import { init as dicomLoaderInit, wadouri } from '@cornerstonejs/dicom-image-loader';
+
+const ENGINE_ID = 'dicom-viewer';
+const VIEWPORT_ID = 'main-viewport';
+const BACKGROUND = [0, 0, 0];
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 24;
+const MIN_WINDOW_WIDTH = 1;
+const DEFAULT_WINDOW_WIDTH = 400;
+const DEFAULT_WINDOW_LEVEL = 40;
+const MAX_CACHE_BYTES = 384 * 1024 * 1024; // cap decoded-image cache for phone memory
+
+let renderingEngine = null;
+let viewport = null;
+let element = null;
+let onChange = () => {};
+let changeScheduled = false;
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+// Vector helpers for camera math (plain arrays of 3 numbers).
+const vec = {
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+  add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+  scale: (a, s) => [a[0] * s, a[1] * s, a[2] * s],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  normalize: (a) => {
+    const len = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / len, a[1] / len, a[2] / len];
+  },
+};
+
+// Coalesce cornerstone events into one UI update per animation frame.
+function scheduleChange() {
+  if (changeScheduled) {
+    return;
+  }
+  changeScheduled = true;
+  requestAnimationFrame(() => {
+    changeScheduled = false;
+    onChange();
+  });
+}
+
+export async function initViewer(viewportElement, changeHandler) {
+  element = viewportElement;
+  onChange = changeHandler ?? onChange;
+
+  await coreInit({ rendering: { webGlContextCount: 1 } });
+  cache.setMaxCacheSize(MAX_CACHE_BYTES);
+  dicomLoaderInit({
+    maxWebWorkers: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 2)),
+    // dicom-parser based metadata/pixel path; the v5 "naturalized" reader misparses some Siemens MR files.
+    useLegacyMetadataProvider: true,
+  });
+
+  renderingEngine = new RenderingEngine(ENGINE_ID);
+  renderingEngine.setViewports([
+    {
+      viewportId: VIEWPORT_ID,
+      type: Enums.ViewportType.STACK,
+      element,
+      defaultOptions: { background: BACKGROUND },
+    },
+  ]);
+  viewport = renderingEngine.getViewport(VIEWPORT_ID);
+
+  const events = [Enums.Events.IMAGE_RENDERED, Enums.Events.CAMERA_MODIFIED, Enums.Events.VOI_MODIFIED];
+  for (const name of events) {
+    element.addEventListener(name, scheduleChange);
+  }
+
+  // Keep the canvas matched to the CSS box (address bar, rotation, split screen).
+  const observer = new ResizeObserver(() => {
+    renderingEngine?.resize(true, false);
+    scheduleChange();
+  });
+  observer.observe(element);
+}
+
+// Free every cached pixel/dataset from the previously opened study.
+export function purgeStudy() {
+  wadouri.fileManager.purge();
+  wadouri.dataSetCacheManager.purge();
+  cache.purgeCache();
+}
+
+export function addLocalFile(file) {
+  return wadouri.fileManager.add(file);
+}
+
+// Show a series (flat list of cornerstone imageIds), starting on its middle slice.
+export async function showSeries(imageIds) {
+  const startIndex = Math.floor(imageIds.length / 2);
+  await viewport.setStack(imageIds, startIndex);
+  viewport.resetProperties(); // recompute W/L from the new image (needs csImage loaded)
+  viewport.resetCamera();
+  viewport.render();
+  scheduleChange();
+}
+
+export function scrollBy(delta) {
+  if (!viewport || delta === 0) {
+    return;
+  }
+  viewport.scroll(delta);
+}
+
+export function getWindow() {
+  const range = viewport?.getProperties()?.voiRange;
+  if (!range) {
+    return { width: DEFAULT_WINDOW_WIDTH, level: DEFAULT_WINDOW_LEVEL };
+  }
+  const width = range.upper - range.lower;
+  const level = (range.upper + range.lower) / 2;
+  return { width, level };
+}
+
+export function setWindow(width, level) {
+  const w = Math.max(MIN_WINDOW_WIDTH, width);
+  viewport.setProperties({
+    voiRange: { lower: level - w / 2, upper: level + w / 2 },
+  });
+  viewport.render();
+  scheduleChange();
+}
+
+// Capture the camera so a whole drag gesture transforms from a fixed baseline (no drift).
+const CAMERA_KEYS = ['position', 'focalPoint', 'viewUp', 'parallelScale'];
+
+export function snapshotCamera() {
+  const camera = viewport.getCamera();
+  const snapshot = {};
+  for (const key of CAMERA_KEYS) {
+    snapshot[key] = Array.isArray(camera[key]) ? [...camera[key]] : camera[key];
+  }
+  return { camera: snapshot, zoom: viewport.getZoom() };
+}
+
+// Apply zoom factor and pan (CSS px) relative to a camera snapshot.
+export function applyCamera(base, zoomFactor = 1, panX = 0, panY = 0) {
+  const zoom = clamp(base.zoom * zoomFactor, MIN_ZOOM, MAX_ZOOM);
+  const relative = zoom / base.zoom;
+  const parallelScale = base.camera.parallelScale / relative;
+
+  // Image axes on screen: right = viewDir x viewUp.
+  const viewDir = vec.normalize(vec.sub(base.camera.focalPoint, base.camera.position));
+  const up = vec.normalize(base.camera.viewUp);
+  const right = vec.normalize(vec.cross(viewDir, up));
+
+  // Pointer movement (CSS px) -> world shift at the focal plane.
+  const worldPerPx = (2 * parallelScale) / Math.max(1, element.clientHeight);
+  const shift = vec.add(vec.scale(right, -panX * worldPerPx), vec.scale(up, panY * worldPerPx));
+
+  viewport.setCamera({
+    ...base.camera,
+    parallelScale,
+    focalPoint: vec.add(base.camera.focalPoint, shift),
+    position: vec.add(base.camera.position, shift),
+  });
+  viewport.render();
+  scheduleChange();
+}
+
+export function resetView() {
+  if (!viewport) {
+    return;
+  }
+  viewport.resetCamera();
+  viewport.resetProperties();
+  viewport.render();
+  scheduleChange();
+}
+
+export function getState() {
+  if (!viewport) {
+    return { index: 0, total: 0, zoom: 1, ...getWindow() };
+  }
+  const imageIds = viewport.getImageIds();
+  const index = clamp(viewport.getCurrentImageIdIndex(), 0, Math.max(0, imageIds.length - 1));
+  return {
+    index,
+    total: imageIds.length,
+    zoom: viewport.getZoom(),
+    ...getWindow(),
+  };
+}

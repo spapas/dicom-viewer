@@ -1,0 +1,547 @@
+import './style.css';
+import * as viewer from './viewer.js';
+import { attachGestures, Mode } from './gestures.js';
+import { expandInputs, collectInstances, groupSeries, attachImageIds } from './dicom.js';
+import { CANVAS_SIZE, queueThumbnails } from './thumbs.js';
+import { GLOSSARY, tokenizeTerms } from './glossary.js';
+
+const TOAST_MS = 2800;
+const UNKNOWN_PATIENT = 'Άγνωστος ασθενής';
+const DEFAULT_SERIES_LABEL = 'Σειρά';
+const THUMB_CONCURRENCY = 2;
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  fileInput: $('file-input'),
+  folderInput: $('folder-input'),
+  openBtn: $('open-btn'),
+  glossaryBtn: $('glossary-btn'),
+  resetBtn: $('reset-btn'),
+  termTip: $('term-tip'),
+  sheet: $('sheet'),
+  sheetTitle: $('sheet-title'),
+  sheetBody: $('sheet-body'),
+  sheetClose: $('sheet-close'),
+  sheetBackdrop: $('sheet-backdrop'),
+  emptyOpenBtn: $('empty-open-btn'),
+  emptyFolderBtn: $('empty-folder-btn'),
+  seriesPanel: $('series-panel'),
+  viewport: $('viewport'),
+  patientName: $('patient-name'),
+  studyDesc: $('study-desc'),
+  ovModality: $('ov-modality'),
+  ovSeries: $('ov-series'),
+  counter: $('overlay-tr'),
+  windowInfo: $('overlay-bl'),
+  zoomInfo: $('overlay-br'),
+  busy: $('busy'),
+  busyText: $('busy-text'),
+  toast: $('toast'),
+};
+
+const state = {
+  seriesList: [],
+  cards: [],
+  activeSeries: -1,
+  gestures: null,
+  loadToken: 0,
+  thumbJob: null,
+  toastTimer: null,
+};
+
+/* ---------- Overlay + status ---------- */
+
+// DICOM DA "YYYYMMDD" -> "DD/MM/YYYY".
+function formatDate(raw) {
+  if (!/^\d{8}$/.test(raw ?? '')) {
+    return raw ?? '';
+  }
+  return `${raw.slice(6, 8)}/${raw.slice(4, 6)}/${raw.slice(0, 4)}`;
+}
+
+function renderOverlay() {
+  if (state.activeSeries < 0) {
+    return;
+  }
+  const view = viewer.getState();
+  els.counter.textContent = view.total ? `${view.index + 1} / ${view.total}` : '0 / 0';
+  els.windowInfo.textContent = `W ${Math.round(view.width)}  L ${Math.round(view.level)}`;
+  els.zoomInfo.textContent = `${view.zoom.toFixed(1)}×`;
+}
+
+function setStudyInfo(series) {
+  els.patientName.textContent = series.patientName || UNKNOWN_PATIENT;
+  els.studyDesc.textContent = [
+    formatDate(series.studyDate),
+    series.studyDescription,
+    series.patientId && `ID ${series.patientId}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  renderTermText(els.ovModality, series.modality || '');
+  renderTermText(els.ovSeries, series.description || DEFAULT_SERIES_LABEL);
+}
+
+/* ---------- Medical glossary (inline terms, hover tip, sheets) ---------- */
+
+const DIACRITICS_RE = /[\u0300-\u036f]/g;
+const sortedGlossary = [...GLOSSARY].sort((a, b) =>
+  a.keys[0].localeCompare(b.keys[0], undefined, { sensitivity: 'base' }),
+);
+
+// Accent/case-insensitive folding for Greek + Latin search.
+function foldText(text) {
+  return (text ?? '').normalize('NFD').replace(DIACRITICS_RE, '').replace(/ς/g, 'σ').toLowerCase();
+}
+
+function hideTermTip() {
+  els.termTip.hidden = true;
+}
+
+function showTermTip(entry, target) {
+  els.termTip.replaceChildren();
+  const title = document.createElement('strong');
+  title.textContent = entry.title;
+  const text = document.createElement('span');
+  text.textContent = entry.text;
+  els.termTip.append(title, text);
+  els.termTip.hidden = false;
+
+  const rect = target.getBoundingClientRect();
+  const tip = els.termTip.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.min(
+    Math.max(margin, rect.left + rect.width / 2 - tip.width / 2),
+    window.innerWidth - tip.width - margin,
+  );
+  let top = rect.top - tip.height - 8;
+  if (top < margin) {
+    top = rect.bottom + 8;
+  }
+  els.termTip.style.left = `${Math.round(left)}px`;
+  els.termTip.style.top = `${Math.round(top)}px`;
+}
+
+// Fill a container with text where recognized terms become hoverable/tappable buttons.
+function renderTermText(container, text) {
+  container.replaceChildren();
+  for (const part of tokenizeTerms(text)) {
+    if (!part.entry) {
+      container.append(document.createTextNode(part.text));
+      continue;
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'term';
+    button.textContent = part.text;
+    button.title = part.entry.title;
+    const entry = part.entry;
+    button.addEventListener('pointerenter', (event) => {
+      if (event.pointerType === 'mouse') {
+        showTermTip(entry, button);
+      }
+    });
+    button.addEventListener('pointerleave', hideTermTip);
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      hideTermTip();
+      openTermSheet(entry);
+    });
+    container.append(button);
+  }
+}
+
+function openSheet(title, buildBody) {
+  els.sheetTitle.textContent = title;
+  els.sheetBody.replaceChildren();
+  buildBody(els.sheetBody);
+  els.sheetBody.scrollTop = 0;
+  els.sheet.hidden = false;
+}
+
+function closeSheet() {
+  els.sheet.hidden = true;
+  els.sheetBody.replaceChildren();
+  hideTermTip();
+}
+
+function openTermSheet(entry) {
+  openSheet(entry.title, (body) => {
+    const category = document.createElement('span');
+    category.className = 'sheet-cat';
+    category.textContent = entry.category;
+
+    const text = document.createElement('p');
+    text.className = 'sheet-text';
+    text.textContent = entry.text;
+
+    const keys = document.createElement('p');
+    keys.className = 'sheet-keys';
+    keys.textContent = `Γραφές: ${entry.keys.join(' · ')}`;
+
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'sheet-link';
+    all.textContent = 'Όλοι οι όροι →';
+    all.addEventListener('click', () => openGlossarySheet(entry.keys[0]));
+
+    body.append(category, text, keys, all);
+  });
+}
+
+function renderGlossaryList(list, query) {
+  const needle = foldText(query);
+  const titleHas = (entry) => foldText([entry.title, entry.keys.join(' ')].join(' ')).includes(needle);
+  // Entries matched by name/abbreviation come before entries that only mention the word in their text.
+  const matches = needle
+    ? sortedGlossary
+        .filter((entry) => foldText([entry.title, entry.text, entry.keys.join(' ')].join(' ')).includes(needle))
+        .sort((a, b) => Number(titleHas(b)) - Number(titleHas(a)))
+    : sortedGlossary;
+
+  list.replaceChildren();
+  if (!matches.length) {
+    const empty = document.createElement('p');
+    empty.className = 'glossary-empty';
+    empty.textContent = 'Δεν βρέθηκε όρος. Δοκίμασε π.χ. STIR, FSE, T1, HU.';
+    list.append(empty);
+    return;
+  }
+
+  for (const entry of matches) {
+    const item = document.createElement('div');
+    item.className = 'glossary-item';
+
+    const row = document.createElement('div');
+    row.className = 'glossary-term';
+    const title = document.createElement('span');
+    title.textContent = entry.title;
+    const keys = document.createElement('span');
+    keys.className = 'glossary-keys';
+    keys.textContent = entry.keys.join(' · ');
+    row.append(title, keys);
+
+    const text = document.createElement('p');
+    text.className = 'glossary-text';
+    text.textContent = entry.text;
+
+    item.append(row, text);
+    list.append(item);
+  }
+}
+
+function openGlossarySheet(initialQuery = '') {
+  openSheet('Λεξικό ιατρικών όρων', (body) => {
+    const search = document.createElement('input');
+    search.id = 'glossary-search';
+    search.type = 'search';
+    search.placeholder = 'Αναζήτηση: π.χ. STIR, T2, HU, Doppler';
+    search.autocomplete = 'off';
+    search.value = initialQuery;
+
+    const list = document.createElement('div');
+    const update = () => renderGlossaryList(list, search.value);
+    search.addEventListener('input', update);
+    body.append(search, list);
+    update();
+
+    // Focus only on hover-capable devices so the phone keyboard doesn't pop up uninvited.
+    if (window.matchMedia?.('(hover: hover)').matches) {
+      requestAnimationFrame(() => search.focus());
+    }
+  });
+}
+
+function bindGlossary() {
+  els.glossaryBtn.addEventListener('click', () => openGlossarySheet());
+  els.sheetClose.addEventListener('click', closeSheet);
+  els.sheetBackdrop.addEventListener('click', closeSheet);
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') {
+      return;
+    }
+    if (!els.sheet.hidden) {
+      closeSheet();
+    } else {
+      hideTermTip();
+    }
+  });
+  window.addEventListener('scroll', hideTermTip, true);
+}
+
+/* ---------- Series thumbnails (left panel) ---------- */
+
+function studyKey(series) {
+  return series.studyUID || `${series.studyDate}|${series.studyDescription}`;
+}
+
+function createSeriesCard(series, index) {
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'series-card';
+  card.dataset.index = String(index);
+  card.dataset.modality = series.modality || '';
+  card.dataset.count = String(series.imageCount);
+  card.dataset.description = series.description || '';
+  card.dataset.studyDate = series.studyDate || '';
+
+  const canvas = document.createElement('canvas');
+  canvas.className = 'series-thumb';
+  canvas.width = CANVAS_SIZE;
+  canvas.height = CANVAS_SIZE;
+
+  const tag = [series.seriesNumber !== undefined && `S${series.seriesNumber}`, series.modality || '—']
+    .filter(Boolean)
+    .join(' ');
+
+  const meta = document.createElement('div');
+  meta.className = 'series-meta';
+  const tagEl = document.createElement('span');
+  tagEl.textContent = tag;
+  const countEl = document.createElement('span');
+  countEl.textContent = String(series.imageCount);
+  meta.append(tagEl, countEl);
+
+  const name = document.createElement('div');
+  name.className = 'series-name';
+  name.textContent = series.description || DEFAULT_SERIES_LABEL;
+
+  card.title = `${tag} · ${name.textContent} (${series.imageCount})`;
+  card.append(canvas, meta, name);
+  card.addEventListener('click', () => switchSeries(index));
+
+  state.cards[index] = { card, canvas };
+  return card;
+}
+
+function buildSeriesPanel() {
+  state.thumbJob?.cancel();
+  state.thumbJob = null;
+  state.cards = [];
+  els.seriesPanel.replaceChildren();
+
+  const multiStudy = new Set(state.seriesList.map(studyKey)).size > 1;
+  let currentStudy = null;
+
+  state.seriesList.forEach((series, index) => {
+    const key = studyKey(series);
+    if (multiStudy && key !== currentStudy) {
+      currentStudy = key;
+      const header = document.createElement('div');
+      header.className = 'series-date';
+      header.textContent = formatDate(series.studyDate) || '—';
+      header.title = series.studyDescription || '';
+      els.seriesPanel.append(header);
+    }
+    els.seriesPanel.append(createSeriesCard(series, index));
+  });
+}
+
+function startThumbnails() {
+  const jobs = [];
+  state.seriesList.forEach((series, index) => {
+    const canvas = state.cards[index]?.canvas;
+    const imageId = series.imageIds[Math.floor(series.imageIds.length / 2)];
+    if (canvas && imageId) {
+      jobs.push({ imageId, canvas });
+    }
+  });
+  state.thumbJob = queueThumbnails(jobs, THUMB_CONCURRENCY);
+}
+
+function markActiveCard(index) {
+  state.cards.forEach((entry) => {
+    entry?.card.classList.toggle('active', entry.card.dataset.index === String(index));
+  });
+  state.cards[index]?.card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function showBusy(text) {
+  els.busyText.textContent = text;
+  els.busy.hidden = false;
+}
+
+function setBusyText(text) {
+  els.busyText.textContent = text;
+}
+
+function hideBusy() {
+  els.busy.hidden = true;
+}
+
+function showToast(text) {
+  clearTimeout(state.toastTimer);
+  els.toast.textContent = text;
+  els.toast.classList.add('show');
+  state.toastTimer = setTimeout(() => els.toast.classList.remove('show'), TOAST_MS);
+}
+
+/* ---------- Series loading ---------- */
+
+async function selectSeries(index, token = state.loadToken) {
+  const series = state.seriesList[index];
+  if (!series) {
+    return;
+  }
+
+  state.activeSeries = index;
+  markActiveCard(index);
+  setStudyInfo(series);
+
+  try {
+    await viewer.showSeries(series.imageIds);
+    if (token !== state.loadToken) {
+      return;
+    }
+    document.body.classList.add('has-study');
+    if (!state.thumbJob) {
+      startThumbnails();
+    }
+    renderOverlay();
+  } catch (error) {
+    console.error(error);
+    if (state.activeSeries === index) {
+      state.activeSeries = -1;
+      state.cards[index]?.card.classList.remove('active');
+    }
+    showToast('Αποτυχία φόρτωσης σειράς — πιθανώς μη υποστηριζόμενη συμπίεση');
+  }
+}
+
+async function handleFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) {
+    return;
+  }
+
+  const token = ++state.loadToken;
+  showBusy('Ανάγνωση αρχείων…');
+
+  try {
+    const expanded = await expandInputs(files);
+    if (token !== state.loadToken) {
+      return;
+    }
+
+    let skipped = expanded.skipped;
+    const parsed = await collectInstances(expanded.files, (done, total) => {
+      if (token === state.loadToken) {
+        setBusyText(`Ανάγνωση ${done}/${total}`);
+      }
+    });
+    skipped += parsed.skipped;
+
+    if (token !== state.loadToken) {
+      return;
+    }
+    if (!parsed.instances.length) {
+      showToast('Δεν βρέθηκαν έγκυρα αρχεία DICOM');
+      return;
+    }
+
+    // Fresh slate: release old pixel/dataset caches, then register new files.
+    state.activeSeries = -1;
+    viewer.purgeStudy();
+    state.seriesList = groupSeries(parsed.instances);
+    for (const series of state.seriesList) {
+      attachImageIds(series, viewer.addLocalFile);
+    }
+    buildSeriesPanel();
+
+    setBusyText('Φόρτωση εικόνων…');
+    await selectSeries(0, token);
+    if (skipped && token === state.loadToken) {
+      showToast(`Παραλείφθηκαν ${skipped} μη-DICOM αρχεία`);
+    }
+  } catch (error) {
+    console.error(error);
+    showToast('Σφάλμα ανάγνωσης αρχείων');
+  } finally {
+    if (token === state.loadToken) {
+      hideBusy();
+    }
+  }
+}
+
+async function switchSeries(index) {
+  if (index === state.activeSeries && document.body.classList.contains('has-study')) {
+    return;
+  }
+  const token = ++state.loadToken;
+  showBusy('Φόρτωση εικόνων…');
+  try {
+    await selectSeries(index, token);
+  } finally {
+    if (token === state.loadToken) {
+      hideBusy();
+    }
+  }
+}
+
+/* ---------- Controls ---------- */
+
+function setMode(mode) {
+  state.gestures?.setMode(mode);
+  for (const button of document.querySelectorAll('.mode-btn')) {
+    const active = button.dataset.mode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function bindUi() {
+  const openFiles = () => els.fileInput.click();
+  const openFolder = () => els.folderInput.click();
+
+  els.openBtn.addEventListener('click', openFiles);
+  els.emptyOpenBtn.addEventListener('click', openFiles);
+  els.emptyFolderBtn.addEventListener('click', openFolder);
+  els.resetBtn.addEventListener('click', () => viewer.resetView());
+
+  els.fileInput.addEventListener('change', () => {
+    handleFiles(els.fileInput.files);
+    els.fileInput.value = '';
+  });
+  els.folderInput.addEventListener('change', () => {
+    handleFiles(els.folderInput.files);
+    els.folderInput.value = '';
+  });
+
+  for (const button of document.querySelectorAll('.mode-btn')) {
+    button.addEventListener('click', () => setMode(button.dataset.mode));
+  }
+
+  // Desktop convenience: drag & drop files onto the window.
+  window.addEventListener('dragover', (event) => event.preventDefault());
+  window.addEventListener('drop', (event) => {
+    event.preventDefault();
+    handleFiles(event.dataTransfer?.files ?? []);
+  });
+
+  // Desktop convenience: arrow keys page through slices.
+  window.addEventListener('keydown', (event) => {
+    if (state.activeSeries < 0) {
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+      viewer.scrollBy(1);
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+      viewer.scrollBy(-1);
+    }
+  });
+}
+
+async function boot() {
+  bindGlossary();
+  try {
+    await viewer.initViewer(els.viewport, renderOverlay);
+  } catch (error) {
+    console.error(error);
+    showToast('Το WebGL δεν είναι διαθέσιμο σε αυτόν τον browser');
+    return;
+  }
+  state.gestures = attachGestures(els.viewport, Mode.SCROLL);
+  bindUi();
+}
+
+boot();

@@ -1,0 +1,428 @@
+// Headless smoke test: serves dist/ and drives the app on a phone-sized viewport.
+// Usage: node scripts/smoke.mjs <sample-dir> [screenshot-dir]
+import { chromium } from 'playwright-core';
+import { createServer } from 'node:http';
+import { readFile, readdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { extname, join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+const SAMPLE_DIR = process.argv[2];
+const SHOT_DIR = process.argv[3] ?? process.env.TEMP ?? '.';
+const PORT = 4179;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+  '.json': 'application/json',
+};
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+].filter(Boolean);
+
+function serveDist() {
+  return new Promise((resolve) => {
+    const server = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url, `http://localhost:${PORT}`);
+        let path = join(DIST, url.pathname === '/' ? 'index.html' : url.pathname);
+        const body = await readFile(path);
+        res.writeHead(200, { 'content-type': MIME[extname(path)] ?? 'application/octet-stream' });
+        res.end(body);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    server.listen(PORT, () => resolve(server));
+  });
+}
+
+function assert(cond, message) {
+  if (!cond) {
+    throw new Error(`ASSERT: ${message}`);
+  }
+  console.log(`ok - ${message}`);
+}
+
+const chrome = CHROME_CANDIDATES.find((p) => existsSync(p));
+if (!chrome) {
+  throw new Error('No Chrome/Edge found');
+}
+if (!SAMPLE_DIR) {
+  throw new Error('Pass sample dir: node scripts/smoke.mjs <dir>');
+}
+
+// BASE_URL targets an already running server (e.g. `npm run dev`); otherwise dist/ is served.
+const BASE_URL = process.env.BASE_URL ?? `http://localhost:${PORT}/`;
+const server = process.env.BASE_URL ? null : await serveDist();
+const browser = await chromium.launch({ executablePath: chrome, headless: true });
+const context = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  deviceScaleFactor: 2.5,
+  isMobile: true,
+  hasTouch: true,
+});
+const page = await context.newPage();
+const errors = [];
+page.on('console', (msg) => {
+  if (process.env.DEBUG) {
+    console.log(`[console.${msg.type()}]`, msg.text());
+  }
+  if (msg.type() === 'error') {
+    errors.push(msg.text());
+  }
+});
+page.on('pageerror', (err) => {
+  console.log('[pageerror]', err.stack ?? String(err));
+  errors.push(String(err));
+});
+page.on('requestfailed', (req) => console.log('[requestfailed]', req.url(), req.failure()?.errorText));
+
+try {
+  await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1000);
+
+  assert(await page.locator('#empty-state').isVisible(), 'empty state visible on boot');
+
+  // Load sample files through the real file picker input.
+  const available = (await readdir(SAMPLE_DIR)).filter((f) => /\.(dcm|zip)$/i.test(f));
+  const dcmFiles = available.filter((f) => f.toLowerCase().endsWith('.dcm')).map((f) => join(SAMPLE_DIR, f));
+  const zipFiles = available.filter((f) => f.toLowerCase().endsWith('.zip')).map((f) => join(SAMPLE_DIR, f));
+  assert(dcmFiles.length > 0, 'sample DICOM files exist');
+
+  await page.setInputFiles('#file-input', dcmFiles);
+  try {
+    await page.waitForSelector('body.has-study', { timeout: 20000 });
+  } catch (err) {
+    console.log('DEBUG state:', await page.evaluate(() => ({
+      toast: document.getElementById('toast').textContent,
+      busy: document.getElementById('busy').hidden,
+      busyText: document.getElementById('busy-text').textContent,
+      bodyClass: document.body.className,
+    })));
+    throw err;
+  }
+  await page.waitForFunction(() => /\d+ \/ \d+/.test(document.getElementById('overlay-tr').textContent), { timeout: 20000 });
+  await page.waitForTimeout(1200);
+
+  const listSeries = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('#series-panel .series-card')].map((card) => ({
+        i: Number(card.dataset.index),
+        modality: card.dataset.modality,
+        count: Number(card.dataset.count),
+        description: card.dataset.description,
+        text: card.innerText.replace(/\s+/g, ' ').trim(),
+      })),
+    );
+  const activeCardIndex = () =>
+    page.evaluate(() => document.querySelector('#series-panel .series-card.active')?.dataset.index ?? null);
+  const openSeriesCard = async (index) => {
+    await page.locator(`#series-panel .series-card[data-index="${index}"]`).click();
+    await page.waitForFunction(
+      (idx) =>
+        document.querySelector('#series-panel .series-card.active')?.dataset.index === String(idx) &&
+        document.getElementById('busy').hidden,
+      index,
+      { timeout: 20000 },
+    );
+  };
+  const pickSeries = async (modality) => {
+    const found = (await listSeries()).find((o) => o.modality === modality);
+    assert(Boolean(found), `series ${modality} present`);
+    await openSeriesCard(found.i);
+    await page.waitForFunction((mod) => document.getElementById('ov-modality').textContent === mod, modality, {
+      timeout: 20000,
+    });
+    await page.waitForTimeout(1200);
+  };
+
+  const initial = await page.evaluate(() => ({
+    counter: document.getElementById('overlay-tr').textContent,
+    modality: document.getElementById('ov-modality').textContent,
+    cards: [...document.querySelectorAll('#series-panel .series-card')].map((c) =>
+      c.innerText.replace(/\s+/g, ' ').trim(),
+    ),
+    active: document.querySelector('#series-panel .series-card.active')?.dataset.index ?? null,
+  }));
+  console.log('initial state:', JSON.stringify(initial));
+  assert(/\d+ \/ \d+/.test(initial.counter), 'initial series renders');
+  assert(initial.cards.length >= 3 && initial.active === '0', 'sidebar shows thumbnails for every series');
+  if (initial.modality === 'RTDOSE') {
+    assert(initial.counter.endsWith('/ 15'), 'multi-frame RTDOSE expanded to 15 slices');
+  }
+
+  await pickSeries('CT');
+  const info = await page.evaluate(() => ({
+    counter: document.getElementById('overlay-tr').textContent,
+    wl: document.getElementById('overlay-bl').textContent,
+    zoom: document.getElementById('overlay-br').textContent,
+    modality: document.getElementById('ov-modality').textContent,
+    patient: document.getElementById('patient-name').textContent,
+    canvas: (() => {
+      const c = document.querySelector('#viewport canvas');
+      return c ? { w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight } : null;
+    })(),
+  }));
+  console.log('CT state:', JSON.stringify(info));
+  assert(info.counter === '1 / 1', 'CT series shows 1 slice');
+  assert(info.canvas && info.canvas.w > 0 && info.canvas.h > 0, 'canvas has size');
+  assert(/W \d+/.test(info.wl) && /L -?\d+/.test(info.wl), 'W/L overlay numeric');
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-ct.png') });
+
+  // --- Glossary: inline term, hover tip, detail sheet, searchable list ---
+  const modalityTerm = page.locator('#ov-modality .term');
+  assert((await modalityTerm.count()) > 0, 'modality is a tappable glossary term');
+  await modalityTerm.hover();
+  await page.waitForTimeout(150);
+  const tipVisible = await page.locator('#term-tip').isVisible();
+  const tipText = tipVisible ? await page.locator('#term-tip').innerText() : '';
+  console.log('hover tip:', JSON.stringify(tipText.slice(0, 90)));
+  assert(tipVisible && /Υπολογιστική Τομογραφία/.test(tipText), 'hover shows term explanation');
+
+  await modalityTerm.click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  const termSheet = await page.evaluate(() => ({
+    title: document.getElementById('sheet-title').textContent,
+    body: document.getElementById('sheet-body').innerText,
+  }));
+  assert(/CT/.test(termSheet.title) && /ακτίνες Χ/.test(termSheet.body), 'tap opens term detail sheet');
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-term.png') });
+  await page.locator('#sheet-close').click();
+  await page.waitForSelector('#sheet', { state: 'hidden' });
+
+  await page.locator('#glossary-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  await page.fill('#glossary-search', 'STIR');
+  await page.waitForTimeout(100);
+  const gloss = await page.evaluate(() => ({
+    items: document.querySelectorAll('.glossary-item').length,
+    first: document.querySelector('.glossary-item')?.innerText ?? '',
+    text: document.getElementById('sheet-body').innerText,
+  }));
+  console.log('glossary search:', gloss.items, gloss.first.replace(/\s+/g, ' ').slice(0, 70));
+  assert(gloss.items >= 1 && /Short Tau Inversion Recovery/.test(gloss.first), 'glossary search ranks STIR entry first');
+  await page.fill('#glossary-search', 'zzz-no-such-term');
+  assert(await page.locator('.glossary-empty').isVisible(), 'glossary empty state');
+  await page.locator('#sheet-close').click();
+  await page.waitForSelector('#sheet', { state: 'hidden' });
+
+  // --- W/L drag ---
+  const box = await page.locator('#viewport').boundingBox();
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.locator('.mode-btn[data-mode="window"]').click();
+  const wlBefore = await page.locator('#overlay-bl').textContent();
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 120, cy + 40, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const wlAfter = await page.locator('#overlay-bl').textContent();
+  console.log('WL:', wlBefore, '->', wlAfter);
+  assert(wlBefore !== wlAfter, 'W/L drag changes window/level');
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-wl.png') });
+
+  // --- Reset ---
+  await page.locator('#reset-btn').click();
+  await page.waitForTimeout(500);
+  const wlReset = await page.locator('#overlay-bl').textContent();
+  assert(wlReset === wlBefore, `reset restores W/L (${wlReset} vs ${wlBefore})`);
+
+  // --- Zoom drag ---
+  await page.locator('.mode-btn[data-mode="zoom"]').click();
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx, cy - 120, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const zoomAfter = await page.locator('#overlay-br').textContent();
+  console.log('zoom:', zoomAfter);
+  assert(parseFloat(zoomAfter) > 1.5, 'zoom drag increases zoom');
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-zoom.png') });
+
+  // --- Pan drag ---
+  await page.locator('.mode-btn[data-mode="pan"]').click();
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 80, cy + 30, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-pan.png') });
+
+  // --- Pinch zoom via CDP touch events ---
+  await page.locator('.mode-btn[data-mode="scroll"]').click();
+  await page.locator('#reset-btn').click();
+  await page.waitForTimeout(300);
+  const cdp = await context.newCDPSession(page);
+  const touch = (type, pts) =>
+    cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: pts.map((p, i) => ({ x: p.x, y: p.y, id: i })),
+    });
+  await touch('touchStart', [{ x: cx - 40, y: cy }, { x: cx + 40, y: cy }]);
+  for (let i = 1; i <= 6; i++) {
+    await touch('touchMove', [{ x: cx - 40 - i * 12, y: cy }, { x: cx + 40 + i * 12, y: cy }]);
+    await page.waitForTimeout(20);
+  }
+  await touch('touchEnd', []);
+  await page.waitForTimeout(300);
+  const zoomPinch = await page.locator('#overlay-br').textContent();
+  console.log('pinch zoom:', zoomPinch);
+  assert(parseFloat(zoomPinch) > 1.5, 'pinch zooms in');
+
+  // --- Reset + series switch ---
+  await page.locator('#reset-btn').click();
+  await page.waitForTimeout(200);
+  await pickSeries('MR');
+  const after = await page.evaluate(() => ({
+    modality: document.getElementById('ov-modality').textContent,
+    counter: document.getElementById('overlay-tr').textContent,
+    wl: document.getElementById('overlay-bl').textContent,
+    zoom: document.getElementById('overlay-br').textContent,
+  }));
+  console.log('series switch:', JSON.stringify(after));
+  assert(after.modality === 'MR', 'series switch changes modality');
+  assert(after.counter === '1 / 1', 'MR series shows 1 slice');
+  assert(after.zoom === '1.0×', 'series switch resets zoom');
+  assert(/W 1(599|600)\s+L 600/.test(after.wl), `MR default W/L from DICOM tags (${after.wl})`);
+  await page.screenshot({ path: join(SHOT_DIR, 'shot-series2.png') });
+
+  // --- Zip upload ---
+  if (zipFiles.length) {
+    await page.setInputFiles('#file-input', zipFiles);
+    await page.waitForTimeout(2500);
+    const counter = await page.locator('#overlay-tr').textContent();
+    console.log('zip load counter:', counter);
+    assert(/\d+ \/ \d+/.test(counter), 'zip loads');
+  }
+
+  // --- Folder upload: synthetic 24-slice series ---
+  const seriesDir = join(SAMPLE_DIR, 'series24');
+  if (existsSync(seriesDir)) {
+    await page.setInputFiles('#folder-input', seriesDir);
+    await page.waitForFunction(
+      () => {
+        const card = document.querySelector('#series-panel .series-card.active');
+        return (
+          document.getElementById('ov-modality').textContent === 'CT' &&
+          card &&
+          card.dataset.description === 'AXIAL TEST' &&
+          card.dataset.count === '24' &&
+          /\/ 24$/.test(document.getElementById('overlay-tr').textContent)
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    await page.waitForTimeout(800);
+    const sliceInfo = await page.evaluate(() => {
+      const card = document.querySelector('#series-panel .series-card.active');
+      return {
+        counter: document.getElementById('overlay-tr').textContent,
+        option: card ? card.innerText.replace(/\s+/g, ' ').trim() : '',
+        count: card?.dataset.count,
+        patient: document.getElementById('patient-name').textContent,
+        wl: document.getElementById('overlay-bl').textContent,
+      };
+    });
+    console.log('series24:', JSON.stringify(sliceInfo));
+    assert(sliceInfo.counter === '13 / 24', 'multi-slice series starts on middle slice');
+    assert(sliceInfo.count === '24' && sliceInfo.option.includes('24'), 'slice count shown on thumbnail card');
+    assert(sliceInfo.option.includes('AXIAL TEST'), 'thumbnail card shows series description');
+    assert(sliceInfo.patient === 'Test Multi Slice', 'PN formatted');
+
+    // Scroll mode drag up -> advances slices.
+    await page.locator('.mode-btn[data-mode="scroll"]').click();
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx, cy - 80, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForFunction(() => document.getElementById('overlay-tr').textContent === '23 / 24', null, {
+      timeout: 10000,
+    });
+    console.log('ok - drag scroll advances slices to 23 / 24');
+
+    // Mouse wheel up (headless scales delta to 60 per notch) -> goes back 4 slices.
+    for (let i = 0; i < 4; i++) {
+      await page.mouse.wheel(0, -150);
+    }
+    await page.waitForFunction(() => document.getElementById('overlay-tr').textContent === '19 / 24', null, {
+      timeout: 10000,
+    });
+    console.log('ok - wheel scroll goes back to 19 / 24');
+
+    await page.screenshot({ path: join(SHOT_DIR, 'shot-series24.png') });
+  }
+
+  // --- Compressed transfer syntaxes (JPEG-LS, JPEG2000) ---
+  const compressedNames = [
+    'MR_small_jpeg_ls_lossless.dcm',
+    'MR_small_jp2klossless.dcm',
+    'JPEG2000.dcm',
+    '693_J2KI.dcm',
+  ];
+  const compressedFiles = compressedNames
+    .map((n) => join(SAMPLE_DIR, 'compressed', n))
+    .filter((p) => existsSync(p));
+  if (compressedFiles.length === compressedNames.length) {
+    await page.setInputFiles('#file-input', compressedFiles);
+    await page.waitForFunction(
+      () => document.querySelectorAll('#series-panel .series-card').length === 3 && document.getElementById('busy').hidden,
+      null,
+      { timeout: 30000 },
+    );
+    const compressedSeries = await listSeries();
+    console.log('compressed series:', compressedSeries.map((o) => o.text).join(' | '));
+    for (let i = 0; i < compressedSeries.length; i++) {
+      await openSeriesCard(i);
+      await page.waitForTimeout(1200);
+      const rendered = await page.evaluate(() => ({
+        counter: document.getElementById('overlay-tr').textContent,
+        active: document.querySelector('#series-panel .series-card.active')?.dataset.index,
+        toast: document.getElementById('toast').classList.contains('show') ? document.getElementById('toast').textContent : '',
+      }));
+      console.log(`compressed[${i}]:`, JSON.stringify(rendered));
+      assert(rendered.active === String(i), `compressed series ${i} selected`);
+      assert(/\d+ \/ \d+/.test(rendered.counter), `compressed series ${i} counter`);
+      assert(!/Αποτυχία/.test(rendered.toast), `compressed series ${i} loads (${rendered.toast})`);
+      await page.screenshot({ path: join(SHOT_DIR, `shot-compressed-${i}.png`) });
+    }
+  }
+
+  // --- PWA bits (production build only) ---
+  if (!process.env.BASE_URL) {
+    const manifest = await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="manifest"]');
+      if (!link) return null;
+      const res = await fetch(link.href);
+      return res.json();
+    });
+    assert(manifest && manifest.icons?.length >= 2, 'manifest with icons present');
+    const sw = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return 'unsupported';
+      const reg = await navigator.serviceWorker.getRegistration();
+      return reg ? 'registered' : 'missing';
+    });
+    console.log('service worker:', sw);
+  }
+
+  const realErrors = errors.filter((e) => !/favicon|Failed to load resource.*404/.test(e));
+  if (realErrors.length) {
+    console.log('console errors:', realErrors);
+  }
+  assert(realErrors.length === 0, 'no console errors');
+  console.log('SMOKE PASSED');
+} finally {
+  await browser.close();
+  server?.close();
+}

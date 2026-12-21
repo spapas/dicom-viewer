@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="el">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0b1118" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>DICOM Viewer</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar">
+        <button id="open-btn" class="icon-btn" aria-label="Άνοιγμα αρχείων" title="Άνοιγμα αρχείων">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+        </button>
+        <div id="study-info">
+          <div id="patient-name">—</div>
+          <div id="study-desc"></div>
+        </div>
+        <button id="glossary-btn" class="icon-btn" aria-label="Λεξικό ιατρικών όρων" title="Λεξικό όρων">
+          <svg class="stroke" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H19v15H5.5A1.5 1.5 0 0 0 4 20.5z" />
+            <path d="M8 8.5h6M8 12h4" />
+          </svg>
+        </button>
+        <button id="reset-btn" class="icon-btn" aria-label="Επαναφορά προβολής" title="Επαναφορά προβολής">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5a7 7 0 1 1-6.6 4.7l1.9.7A5 5 0 1 0 12 7v3L7.5 6 12 2z" />
+          </svg>
+        </button>
+      </header>
+
+      <main id="viewport-wrap">
+        <aside id="series-panel" aria-label="Σειρές"></aside>
+        <div id="viewport"></div>
+
+        <div id="overlay-tl" class="overlay">
+          <span id="ov-modality"></span>
+          <span id="ov-series"></span>
+        </div>
+        <div id="overlay-tr" class="overlay mono">0 / 0</div>
+        <div id="overlay-bl" class="overlay mono">W — L —</div>
+        <div id="overlay-br" class="overlay mono">1.0×</div>
+
+        <section id="empty-state">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 5h16v14H4z" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+            </svg>
+          </div>
+          <h1>DICOM Viewer</h1>
+          <p class="hint">CT / MR στον browser. Τοπική προβολή — τα αρχεία δεν ανεβαίνουν πουθενά.</p>
+          <div class="empty-actions">
+            <button id="empty-open-btn" class="primary-btn">Επιλογή αρχείων</button>
+            <button id="empty-folder-btn" class="ghost-btn">Επιλογή φακέλου</button>
+          </div>
+          <p class="hint small">Δέχεται .dcm, αρχεία χωρίς κατάληξη ή .zip</p>
+        </section>
+
+        <div id="busy" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="busy-text">Φόρτωση…</span>
+        </div>
+
+        <div id="toast" role="status" aria-live="polite"></div>
+      </main>
+
+      <nav id="toolbar" aria-label="Λειτουργία χειρισμού">
+        <button class="mode-btn active" data-mode="scroll" aria-pressed="true">Κύλιση</button>
+        <button class="mode-btn" data-mode="window" aria-pressed="false" title="Παράθυρο / Επίπεδο">W/L</button>
+        <button class="mode-btn" data-mode="zoom" aria-pressed="false">Ζουμ</button>
+        <button class="mode-btn" data-mode="pan" aria-pressed="false">Μετακίνηση</button>
+      </nav>
+
+      <div id="term-tip" hidden></div>
+
+      <div id="sheet" class="sheet" hidden>
+        <div id="sheet-backdrop" class="sheet-backdrop"></div>
+        <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+          <header class="sheet-head">
+            <h2 id="sheet-title"></h2>
+            <button id="sheet-close" class="sheet-close" type="button" aria-label="Κλείσιμο">×</button>
+          </header>
+          <div id="sheet-body" class="sheet-body"></div>
+        </section>
+      </div>
+
+      <input id="file-input" type="file" multiple hidden />
+      <input id="folder-input" type="file" webkitdirectory hidden />
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
