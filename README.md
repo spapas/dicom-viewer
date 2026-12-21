@@ -69,7 +69,7 @@ Files stay on your device — nothing is uploaded anywhere.
 ### 3D (Volume, MIP & Surface)
 - **Three selectable engines** from a dropdown inside the 3D view (choice saved on the device; unsupported engines fall back to Classic):
   - **Classic** — in-house CPU ray marcher; works on any device.
-  - **GPU** — WebGL2 ray marcher uploading the volume as a 3D texture (half-float), same Volume/MIP styles.
+  - **GPU** — WebGL2 ray marcher uploading the volume as a 3D texture (half-float, up to 288³ grid), rendered in device pixels with half-resolution preview while dragging/spinning and full-resolution refinement when idle; Volume style adds soft opacity ramp, key/fill lights, specular highlight, depth cueing and a warm tint for dense tissue.
   - **Surface** — marching-tetrahedra iso-surface mesh, shaded and lightly bone-tinted; follows the window as threshold.
 - **Volume** style (shaded opacity rendering with gradient shading) for CT, **MIP** style (maximum intensity projection) for MR / toggle (Classic & GPU).
 - Drag to rotate, pinch to zoom + pan, wheel and +/− buttons to zoom, reset button, **auto-rotate** toggle.

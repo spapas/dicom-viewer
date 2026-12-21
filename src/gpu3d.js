@@ -1,14 +1,20 @@
 // WebGL2 GPU ray-marcher for the 3D view (Volume + MIP styles).
-const MAX_DIM_FINE = 192;
-const MAX_DIM_COARSE = 160;
+const MAX_DIM_FINE = 288;
+const MAX_DIM_COARSE = 208;
+const MAX_SLICES = 220;
 const ROTATE_SENSITIVITY = 0.009;
 const MAX_PITCH = 1.45;
 const MIN_WINDOW_WIDTH = 1;
 const VOLUME_T0 = 0.36;
 const VOLUME_T1 = 0.86;
-const VOLUME_OPACITY = 0.42;
-const VOLUME_EARLY_EXIT = 0.97;
-const MAX_STEPS = 320;
+const VOLUME_OPACITY = 0.5;
+const VOLUME_EARLY_EXIT = 0.985;
+const STEP_FACTOR_FINE = 0.8;
+const STEP_FACTOR_PREVIEW = 1.5;
+const MAX_STEPS = 420;
+const INTERACTIVE_SCALE = 0.5;
+const MIN_FINAL_SCALE = 1.25;
+const MAX_RENDER_DPR = 2;
 const ROTATE_STEP_YAW = 0.12;
 const SPIN_SPEED = 0.55;
 const REFINE_DELAY_MS = 140;
@@ -46,7 +52,7 @@ function downsample(volume, maxDim) {
   const factorXY = Math.max(1, Math.ceil(Math.max(volume.cols, volume.rows) / maxDim));
   const binnedXY = Math.max(volume.spacingX, volume.spacingY) * factorXY;
   let factorZ = Math.max(1, Math.round(volume.spacingZ / binnedXY));
-  factorZ = Math.max(factorZ, Math.ceil(volume.slices / 180));
+  factorZ = Math.max(factorZ, Math.ceil(volume.slices / MAX_SLICES));
   const cols = Math.ceil(volume.cols / factorXY);
   const rows = Math.ceil(volume.rows / factorXY);
   const slices = Math.ceil(volume.slices / factorZ);
@@ -110,10 +116,10 @@ precision highp sampler3D;
 out vec4 outColor;
 uniform sampler3D uVol;
 uniform vec2 uRes;
-uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight;
+uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight, uLight2;
 uniform vec2 uPan;
 uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
-uniform float uT0, uT1, uOpacity;
+uniform float uT0, uT1, uOpacity, uEarlyExit;
 
 // Rays live in a box centered on the origin; the 3D texture expects 0..1 coordinates.
 vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing) + 0.5; }
@@ -139,39 +145,53 @@ void main() {
   vec3 tmax = max(t0, t1);
   float tNear = max(max(tmin.x, tmin.y), tmin.z);
   float tFar = min(min(tmax.x, tmax.y), tmax.z);
-  float gray = 0.0;
+  vec3 rgb = vec3(0.0);
   if (tNear <= tFar) {
     if (uMode < 0.5) {
+      // MIP: brightest sample along the ray.
       float best = -1e20;
       for (float t = tNear; t <= tFar; t += uStep) {
         float v = texture(uVol, samplePos(ro + uDir * t)).r;
         if (v > best) best = v;
       }
-      gray = clamp((best - uLow) * uInvWidth, 0.0, 1.0) * 255.0;
+      rgb = vec3(clamp((best - uLow) * uInvWidth, 0.0, 1.0) * 255.0);
     } else {
+      // Volume: front-to-back compositing with soft opacity ramp, two lights,
+      // specular highlight and depth cueing for a clearer sense of depth.
       float threshold = uLow + uT0 / uInvWidth;
       float range = max(1.0, (uT1 - uT0) / uInvWidth);
-      float accR = 0.0;
+      float rayLen = max(1e-4, tFar - tNear);
+      vec3 keyDir = uLight;
+      vec3 fillDir = uLight2;
+      vec3 halfVec = normalize(keyDir - uDir);
+      vec3 acc = vec3(0.0);
       float accA = 0.0;
       for (float t = tNear; t <= tFar; t += uStep) {
         vec3 rel = ro + uDir * t;
         float val = texture(uVol, samplePos(rel)).r;
         if (val >= threshold) {
-          float alpha = clamp((val - threshold) / range, 0.0, 1.0) * uOpacity;
-          vec3 n = -normalize(gradient(rel) + vec3(1e-9));
-          float lambert = max(0.0, dot(n, uLight));
-          float shade = 0.28 + 0.72 * lambert;
+          float s = clamp((val - threshold) / range, 0.0, 1.0);
+          float alpha = s * s * (3.0 - 2.0 * s) * uOpacity;
+          vec3 g = gradient(rel);
+          vec3 n = -g / max(length(g), 1e-4);
+          float key = max(dot(n, keyDir), 0.0);
+          float fill = max(dot(n, fillDir), 0.0);
+          float spec = pow(max(dot(n, halfVec), 0.0), 24.0) * 0.22;
+          float shade = 0.22 + 0.62 * key + 0.20 * fill + spec;
+          float depth = clamp((t - tNear) / rayLen, 0.0, 1.0);
           float base = clamp((val - uLow) * uInvWidth, 0.0, 1.0) * 255.0;
-          accR += (1.0 - accA) * alpha * base * shade;
+          vec3 tint = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.96, 0.88), smoothstep(0.35, 0.9, base / 255.0));
+          float brightness = shade * (1.0 - 0.22 * depth);
+          acc += (1.0 - accA) * alpha * base * tint * brightness;
           accA += (1.0 - accA) * alpha;
-          if (accA >= 0.97) break;
+          if (accA >= uEarlyExit) break;
         }
       }
-      gray = clamp(accR, 0.0, 255.0);
+      rgb = clamp(acc, 0.0, 255.0);
     }
-    if (uInvert > 0.5) gray = 255.0 - gray;
+    if (uInvert > 0.5) rgb = 255.0 - rgb;
   }
-  outColor = vec4(vec3(gray / 255.0), 1.0);
+  outColor = vec4(rgb / 255.0, 1.0);
 }`;
 
 export function createGpuView({
@@ -252,7 +272,7 @@ export function createGpuView({
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
   const u = {};
-  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uPan', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity']) {
+  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uPan', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit']) {
     u[name] = gl.getUniformLocation(program, name);
   }
 
@@ -269,6 +289,8 @@ export function createGpuView({
   let spinRaf = 0;
   let lastSpinTs = 0;
   let rafId = 0;
+  let refineTimer = 0;
+  let previewPending = false;
   let destroyed = false;
   const pointers = new Map();
   let drag = null;
@@ -277,9 +299,14 @@ export function createGpuView({
   const physH = vol.rows * vol.spacingY;
   const physD = vol.slices * vol.spacingZ;
   const radius = 0.5 * Math.hypot(physW, physH, physD);
-  const step = Math.min(vol.spacingX, vol.spacingY, vol.spacingZ) * 0.9;
+  const baseStep = Math.min(vol.spacingX, vol.spacingY, vol.spacingZ) * STEP_FACTOR_FINE;
+  const maxStep = Math.hypot(physW, physH, physD) / MAX_STEPS;
+  const step = Math.max(baseStep, maxStep);
+  const finalScale = Math.min(MAX_RENDER_DPR, Math.max(MIN_FINAL_SCALE, window.devicePixelRatio || 1));
 
-  function draw() {
+  // The canvas renders in device pixels; while dragging or spinning we halve the
+  // resolution for smooth interaction, then refine to full quality when idle.
+  function draw(preview) {
     if (destroyed) {
       return;
     }
@@ -288,8 +315,7 @@ export function createGpuView({
     if (!cssW || !cssH) {
       return;
     }
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const targetScale = coarse ? 0.85 : Math.min(1.25, dpr);
+    const targetScale = preview ? finalScale * INTERACTIVE_SCALE : finalScale;
     const pixelW = Math.max(2, Math.round(cssW * targetScale));
     const pixelH = Math.max(2, Math.round(cssH * targetScale));
     if (canvas.width !== pixelW || canvas.height !== pixelH) {
@@ -320,6 +346,10 @@ export function createGpuView({
     const ly = -dir[1] * 0.78 + up[1] * 0.42 + right[1] * 0.46;
     const lz = -dir[2] * 0.78 + up[2] * 0.42 + right[2] * 0.46;
     const ll = Math.hypot(lx, ly, lz) || 1;
+    const fx = -dir[0] * 0.3 - up[0] * 0.55 - right[0] * 0.55;
+    const fy = -dir[1] * 0.3 - up[1] * 0.55 - right[1] * 0.55;
+    const fz = -dir[2] * 0.3 - up[2] * 0.55 - right[2] * 0.55;
+    const fl = Math.hypot(fx, fy, fz) || 1;
 
     gl.uniform1i(u.uVol, 0);
     gl.uniform2f(u.uRes, pixelW, pixelH);
@@ -330,36 +360,59 @@ export function createGpuView({
     gl.uniform3f(u.uUp, up[0], up[1], up[2]);
     gl.uniform3f(u.uDir, dir[0], dir[1], dir[2]);
     gl.uniform3f(u.uLight, lx / ll, ly / ll, lz / ll);
+    gl.uniform3f(u.uLight2, fx / fl, fy / fl, fz / fl);
     gl.uniform2f(u.uPan, panU, panV);
     gl.uniform1f(u.uWorldPerPix, worldPerPix);
     gl.uniform1f(u.uLow, windowLevel - windowWidth / 2);
     gl.uniform1f(u.uInvWidth, 1 / Math.max(MIN_WINDOW_WIDTH, windowWidth));
     gl.uniform1f(u.uInvert, inverted ? 1 : 0);
     gl.uniform1f(u.uMode, style === 'mip' ? 1 : 0);
-    gl.uniform1f(u.uStep, step);
+    gl.uniform1f(u.uStep, preview ? step * STEP_FACTOR_PREVIEW : step);
     gl.uniform1f(u.uT0, VOLUME_T0);
     gl.uniform1f(u.uT1, VOLUME_T1);
     gl.uniform1f(u.uOpacity, VOLUME_OPACITY);
+    gl.uniform1f(u.uEarlyExit, VOLUME_EARLY_EXIT);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  function schedule() {
-    if (rafId || destroyed) {
+  function schedule(preview = false) {
+    if (destroyed) {
+      return;
+    }
+    if (preview) {
+      previewPending = true;
+    }
+    if (rafId) {
       return;
     }
     rafId = requestAnimationFrame(() => {
       rafId = 0;
-      draw();
+      const low = previewPending;
+      previewPending = false;
+      draw(low);
+      if (low) {
+        armRefine();
+      }
     });
   }
 
-  function setWindow(width, level) {
+  function armRefine() {
+    clearTimeout(refineTimer);
+    refineTimer = setTimeout(() => {
+      refineTimer = 0;
+      if (!destroyed && !drag && pointers.size === 0 && !spin) {
+        schedule();
+      }
+    }, REFINE_DELAY_MS);
+  }
+
+  function setWindow(width, level, preview = false) {
     windowWidth = Math.max(MIN_WINDOW_WIDTH, width);
     windowLevel = level;
     onWindowChange?.(windowWidth, windowLevel);
-    schedule();
+    schedule(preview);
   }
 
   function setStyle(next) {
@@ -381,7 +434,7 @@ export function createGpuView({
       const dt = lastSpinTs ? Math.min(0.05, (ts - lastSpinTs) / 1000) : 0.016;
       if (dt > 0) {
         yaw += dt * SPIN_SPEED;
-        schedule();
+        schedule(true);
       }
     }
     lastSpinTs = ts;
@@ -395,6 +448,8 @@ export function createGpuView({
     lastSpinTs = 0;
     if (spin && !destroyed) {
       spinRaf = requestAnimationFrame(spinLoop);
+    } else {
+      schedule();
     }
     onSpinChange?.(spin);
   }
@@ -449,7 +504,7 @@ export function createGpuView({
       const scale = (2 * radius) / Math.max(1, Math.min(root.clientWidth, root.clientHeight)) / drag.zoom;
       panU = drag.panU - (pinch.mid.x - drag.pinch.mid.x) * scale;
       panV = drag.panV + (pinch.mid.y - drag.pinch.mid.y) * scale;
-      schedule();
+      schedule(true);
       return;
     }
     if (!drag || drag.id !== event.pointerId) {
@@ -460,12 +515,12 @@ export function createGpuView({
     if (drag.kind === 'window') {
       const w = Math.max(1, root.clientWidth);
       const h = Math.max(1, root.clientHeight);
-      setWindow(drag.width * (1 + dx / w), drag.level + (dy / h) * drag.width);
+      setWindow(drag.width * (1 + dx / w), drag.level + (dy / h) * drag.width, true);
       return;
     }
     yaw = drag.yaw + dx * ROTATE_SENSITIVITY;
     pitch = clamp(drag.pitch + dy * ROTATE_SENSITIVITY, -MAX_PITCH, MAX_PITCH);
-    schedule();
+    schedule(true);
   }
 
   function onPointerUp(event) {
@@ -475,7 +530,11 @@ export function createGpuView({
     canvas.releasePointerCapture?.(event.pointerId);
     pointers.delete(event.pointerId);
     if (pointers.size === 0) {
+      const wasDragging = drag !== null;
       drag = null;
+      if (wasDragging) {
+        schedule();
+      }
     } else if (pointers.size === 1) {
       const [id, pt] = [...pointers.entries()][0];
       drag = {
@@ -494,7 +553,7 @@ export function createGpuView({
   function onWheel(event) {
     event.preventDefault();
     zoom = clamp(zoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.6, 5);
-    schedule();
+    schedule(true);
   }
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -543,6 +602,7 @@ export function createGpuView({
       destroyed = true;
       cancelAnimationFrame(rafId);
       cancelAnimationFrame(spinRaf);
+      clearTimeout(refineTimer);
       observer.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
