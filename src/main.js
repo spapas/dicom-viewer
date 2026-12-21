@@ -1887,37 +1887,220 @@ function mprExportCanvas() {
   return out;
 }
 
-function exportImagePng() {
-  let base = null;
-  let prefix = 'dicom';
-  if (state.mpr) {
-    base = mprExportCanvas();
-    prefix = 'dicom_mpr';
-  } else if (state.mip) {
-    base = state.mip.getCanvas();
-    prefix = 'dicom_3d';
-  } else {
-    base = viewer.renderCurrentSliceCanvas();
+// Map continuous image pixel indices -> exported canvas pixels (rotation/flip aware).
+function createExportMapper(plane, presentation) {
+  const { columns, rows } = plane;
+  const angle = presentation.rotation;
+  const swap = angle === 90 || angle === 270;
+  const outW = swap ? rows : columns;
+  const outH = swap ? columns : rows;
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const fx = presentation.flipHorizontal ? -1 : 1;
+  const fy = presentation.flipVertical ? -1 : 1;
+  return (i, j) => {
+    const dx = (i / columns - 0.5) * fx;
+    const dy = (j / rows - 0.5) * fy;
+    const rx = dx * cos - dy * sin;
+    const ry = dx * sin + dy * cos;
+    return [(rx + 0.5) * outW, (ry + 0.5) * outH];
+  };
+}
+
+// Burn measurements and ROI statistics into the exported slice.
+function drawBaseAnnotations(base) {
+  const plane = viewer.getImagePlane();
+  if (!plane) {
+    return;
   }
-  if (!base) {
+  const map = createExportMapper(plane, viewer.getViewPresentation());
+  const ctx = base.getContext('2d');
+  const unit = Math.max(1.5, base.width / 260);
+  const dotR = unit * 2.4;
+  const fontSize = Math.max(14, Math.round(base.width / 30));
+  const imageId = viewer.getCurrentImageId();
+
+  const line = (a, b) => {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.strokeStyle = 'rgba(0,0,0,.55)';
+    ctx.lineWidth = unit * 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#2dd4bf';
+    ctx.lineWidth = unit;
+    ctx.stroke();
+    ctx.restore();
+  };
+  const dot = (p) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], dotR, 0, Math.PI * 2);
+    ctx.fillStyle = '#2dd4bf';
+    ctx.fill();
+    ctx.lineWidth = unit * 0.7;
+    ctx.strokeStyle = '#000';
+    ctx.stroke();
+    ctx.restore();
+  };
+  const label = (x, y, text) => {
+    ctx.save();
+    ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+    const w = ctx.measureText(text).width + fontSize * 0.8;
+    const h = fontSize * 1.55;
+    const lx = Math.min(Math.max(4, x - w / 2), Math.max(4, base.width - w - 4));
+    const ly = Math.min(Math.max(4, y - h - 4), Math.max(4, base.height - h - 4));
+    ctx.fillStyle = 'rgba(11,17,24,.88)';
+    ctx.strokeStyle = 'rgba(45,212,191,.6)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(lx, ly, w, h, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e6edf5';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, lx + w / 2, ly + h / 2);
+    ctx.restore();
+  };
+  const pointToCanvas = (world) => {
+    const index = viewer.worldToImageIndex(world);
+    return index ? map(index[0], index[1]) : null;
+  };
+
+  for (const measurement of state.measurements) {
+    if (measurement.imageId !== imageId) {
+      continue;
+    }
+    const pts = measurement.points.map(pointToCanvas);
+    if (pts.some((p) => !p)) {
+      continue;
+    }
+    if (measurement.type === 'distance') {
+      line(pts[0], pts[1]);
+      dot(pts[0]);
+      dot(pts[1]);
+      label((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2, measurement.text);
+    } else {
+      line(pts[1], pts[0]);
+      line(pts[1], pts[2]);
+      for (const p of pts) {
+        dot(p);
+      }
+      label(pts[1][0], pts[1][1], measurement.text);
+    }
+  }
+
+  for (const roi of state.rois) {
+    if (roi.imageId !== imageId) {
+      continue;
+    }
+    const center = map(roi.cx, roi.cy);
+    const edge = map(roi.cx + roi.radius, roi.cy);
+    const radius = Math.hypot(edge[0] - center[0], edge[1] - center[1]);
+    if (!Number.isFinite(radius) || radius < 1) {
+      continue;
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center[0], center[1], radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(45,212,191,0.08)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.55)';
+    ctx.lineWidth = unit * 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#2dd4bf';
+    ctx.lineWidth = unit;
+    ctx.stroke();
+    ctx.restore();
+    const unitText = roi.stats.unit ? ` ${roi.stats.unit}` : '';
+    label(
+      center[0],
+      center[1] - radius - fontSize * 0.2,
+      `ROI ${roi.stats.mean.toFixed(0)}${unitText} ± ${roi.stats.sd.toFixed(0)}`,
+    );
+    label(
+      center[0],
+      center[1] - radius - fontSize * 1.8,
+      `min ${roi.stats.min.toFixed(0)} · max ${roi.stats.max.toFixed(0)} · ${roi.stats.areaCm2.toFixed(2)} cm²`,
+    );
+  }
+}
+
+function buildExportPng() {
+  return new Promise((resolve) => {
+    let base = null;
+    let prefix = 'dicom';
+    if (state.mpr) {
+      base = mprExportCanvas();
+      prefix = 'dicom_mpr';
+    } else if (state.mip) {
+      base = state.mip.getCanvas();
+      prefix = 'dicom_3d';
+    } else {
+      const original = viewer.renderCurrentSliceCanvas();
+      if (!original) {
+        resolve(null);
+        return;
+      }
+      base = document.createElement('canvas');
+      base.width = original.width;
+      base.height = original.height;
+      base.getContext('2d').drawImage(original, 0, 0);
+      drawBaseAnnotations(base);
+    }
+    if (!base) {
+      resolve(null);
+      return;
+    }
+    const composed = composeExportCanvas(base);
+    const series = state.seriesList[state.activeSeries];
+    const stamp = (series?.studyDate || '').replace(/[^\d]/g, '') || 'export';
+    const viewTag = state.mpr
+      ? `z${state.mpr.getCrosshair().z + 1}`
+      : state.mip
+        ? '3d'
+        : `s${viewer.getState().index + 1}`;
+    composed.toBlob((blob) => {
+      if (!blob) {
+        resolve(null);
+        return;
+      }
+      resolve({ blob, filename: `${prefix}_${stamp}_${viewTag}.png` });
+    }, 'image/png');
+  });
+}
+
+async function exportImagePng() {
+  const result = await buildExportPng();
+  if (!result) {
     showToast(t('export.error'));
     return;
   }
-  const composed = composeExportCanvas(base);
-  const series = state.seriesList[state.activeSeries];
-  const stamp = (series?.studyDate || '').replace(/[^\d]/g, '') || 'export';
-  const viewTag = state.mpr
-    ? `z${state.mpr.getCrosshair().z + 1}`
-    : state.mip
-      ? '3d'
-      : `s${viewer.getState().index + 1}`;
-  composed.toBlob((blob) => {
-    if (!blob) {
-      showToast(t('export.error'));
+  downloadBlob(result.blob, result.filename);
+}
+
+async function shareImagePng() {
+  const result = await buildExportPng();
+  if (!result) {
+    showToast(t('export.error'));
+    return;
+  }
+  const file = new File([result.blob], result.filename, { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'DICOM image' });
       return;
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        return;
+      }
     }
-    downloadBlob(blob, `${prefix}_${stamp}_${viewTag}.png`);
-  }, 'image/png');
+  }
+  downloadBlob(result.blob, result.filename);
 }
 
 function collectMeasurements() {
@@ -2008,11 +2191,28 @@ function openExportSheet() {
         showToast(t('export.error'));
       }
     });
+    wrap.append(png, json);
+
+    if (typeof navigator.share === 'function') {
+      const share = document.createElement('button');
+      share.type = 'button';
+      share.id = 'export-share-btn';
+      share.className = 'ghost-btn';
+      share.textContent = t('export.share');
+      share.addEventListener('click', () => {
+        closeSheet();
+        shareImagePng().catch((error) => {
+          console.error(error);
+          showToast(t('export.error'));
+        });
+      });
+      wrap.append(share);
+    }
 
     const hint = document.createElement('p');
     hint.className = 'open-hint';
     hint.textContent = t('export.hint');
-    wrap.append(png, json, hint);
+    wrap.append(hint);
     body.append(wrap);
   });
 }

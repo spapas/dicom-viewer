@@ -407,6 +407,56 @@ export function sampleCircleStats(cx, cy, radius) {
   };
 }
 
+// Geometry / presentation helpers used when burning annotations into exported images.
+export function getImagePlane() {
+  const info = viewport?.getImageData?.();
+  if (!info?.imageData) {
+    return null;
+  }
+  return {
+    columns: info.dimensions[0],
+    rows: info.dimensions[1],
+    imageData: info.imageData,
+  };
+}
+
+export function worldToImageIndex(world) {
+  const info = viewport?.getImageData?.();
+  if (!info?.imageData) {
+    return null;
+  }
+  try {
+    const index = utilities.transformWorldToIndexContinuous(info.imageData, world);
+    return [index[0], index[1]];
+  } catch {
+    return null;
+  }
+}
+
+export function imageIndexToWorld(index) {
+  const info = viewport?.getImageData?.();
+  if (!info?.imageData) {
+    return null;
+  }
+  try {
+    return utilities.transformIndexToWorld(info.imageData, [index[0], index[1], 0]);
+  } catch {
+    return null;
+  }
+}
+
+export function getViewPresentation() {
+  if (!viewport) {
+    return { rotation: 0, flipHorizontal: false, flipVertical: false };
+  }
+  const presentation = viewport.getViewPresentation();
+  return {
+    rotation: ((((presentation.rotation ?? 0) % 360) + 360) % 360),
+    flipHorizontal: presentation.flipHorizontal === true,
+    flipVertical: presentation.flipVertical === true,
+  };
+}
+
 // Render the current slice with its window/level, invert and 90° rotation/flip into a plain canvas.
 export function renderCurrentSliceCanvas() {
   const imageData = viewport?.getImageData?.();
