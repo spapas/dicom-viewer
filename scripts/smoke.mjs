@@ -980,6 +980,37 @@ try {
       `3D Surface engine mounts (${meshState.label})`,
     );
     assert(await dragCanvas(), '3D Surface mesh renders and rotates on drag');
+
+    // --- Surface mesh exports: binary STL + OBJ ---
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [stlDl] = await Promise.all([
+      page.waitForEvent('download', { timeout: 15000 }),
+      page.locator('#export-stl-btn').click(),
+    ]);
+    const stl = await readFile(await stlDl.path());
+    const stlTris = stl.readUInt32LE(80);
+    assert(
+      stlDl.suggestedFilename().endsWith('.stl') &&
+        stlTris > 0 &&
+        stl.length === 84 + stlTris * 50,
+      `3D surface STL export is valid (${stlTris} triangles)`,
+    );
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [objDl] = await Promise.all([
+      page.waitForEvent('download', { timeout: 15000 }),
+      page.locator('#export-obj-btn').click(),
+    ]);
+    const objText = await readFile(await objDl.path(), 'utf8');
+    assert(
+      objDl.suggestedFilename().endsWith('.obj') &&
+        objText.includes('\nv ') &&
+        objText.includes('\nvn ') &&
+        objText.includes('\nf '),
+      '3D surface OBJ export has vertices, normals and faces',
+    );
+
     await page.selectOption('#mip-engine-select', 'classic');
     await page.waitForTimeout(700);
     const classicState = await page.evaluate(() => ({

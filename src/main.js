@@ -2133,6 +2133,90 @@ async function exportSpinVideo() {
   downloadBlob(new Blob(chunks, { type: 'video/webm' }), `dicom-3d-${series?.patientId || 'spin'}.webm`);
 }
 
+function surfaceMeshForExport() {
+  const data = state.mip?.getMeshData?.();
+  if (!data || !data.indices?.length) {
+    showToast(t('toast.meshEmpty'));
+    return null;
+  }
+  return data;
+}
+
+// Binary STL in millimetres from the exported indexed surface.
+function exportSurfaceStl() {
+  const mesh = surfaceMeshForExport();
+  if (!mesh) {
+    return;
+  }
+  const { positions, indices } = mesh;
+  const tris = indices.length / 3;
+  const buffer = new ArrayBuffer(84 + tris * 50);
+  const view = new DataView(buffer);
+  view.setUint32(80, tris, true);
+  let offset = 84;
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] * 3;
+    const b = indices[t + 1] * 3;
+    const c = indices[t + 2] * 3;
+    const ax = positions[a];
+    const ay = positions[a + 1];
+    const az = positions[a + 2];
+    const ux = positions[b] - ax;
+    const uy = positions[b + 1] - ay;
+    const uz = positions[b + 2] - az;
+    const vx = positions[c] - ax;
+    const vy = positions[c + 1] - ay;
+    const vz = positions[c + 2] - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    view.setFloat32(offset, nx, true);
+    view.setFloat32(offset + 4, ny, true);
+    view.setFloat32(offset + 8, nz, true);
+    view.setFloat32(offset + 12, ax, true);
+    view.setFloat32(offset + 16, ay, true);
+    view.setFloat32(offset + 20, az, true);
+    view.setFloat32(offset + 24, positions[b], true);
+    view.setFloat32(offset + 28, positions[b + 1], true);
+    view.setFloat32(offset + 32, positions[b + 2], true);
+    view.setFloat32(offset + 36, positions[c], true);
+    view.setFloat32(offset + 40, positions[c + 1], true);
+    view.setFloat32(offset + 44, positions[c + 2], true);
+    view.setUint16(offset + 48, 0, true);
+    offset += 50;
+  }
+  const series = state.seriesList[state.activeSeries];
+  downloadBlob(new Blob([buffer], { type: 'model/stl' }), `dicom-3d-${series?.patientId || 'surface'}.stl`);
+}
+
+// Wavefront OBJ with shared vertices, smooth normals and outward faces.
+function exportSurfaceObj() {
+  const mesh = surfaceMeshForExport();
+  if (!mesh) {
+    return;
+  }
+  const { positions, normals, indices } = mesh;
+  const lines = ['# DICOM viewer 3D surface (mm)', 'o surface'];
+  for (let i = 0; i < positions.length; i += 3) {
+    lines.push(`v ${positions[i].toFixed(3)} ${positions[i + 1].toFixed(3)} ${positions[i + 2].toFixed(3)}`);
+  }
+  for (let i = 0; i < normals.length; i += 3) {
+    lines.push(`vn ${normals[i].toFixed(4)} ${normals[i + 1].toFixed(4)} ${normals[i + 2].toFixed(4)}`);
+  }
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] + 1;
+    const b = indices[t + 1] + 1;
+    const c = indices[t + 2] + 1;
+    lines.push(`f ${a}//${a} ${b}//${b} ${c}//${c}`);
+  }
+  const series = state.seriesList[state.activeSeries];
+  downloadBlob(new Blob([lines.join('\n')], { type: 'text/plain' }), `dicom-3d-${series?.patientId || 'surface'}.obj`);
+}
+
 function ellipsizeText(ctx, text, maxWidth) {
   if (ctx.measureText(text).width <= maxWidth) {
     return text;
@@ -2663,6 +2747,29 @@ function openExportSheet() {
         });
       });
       wrap.append(video);
+    }
+
+    if (state.mip?.engine === 'mesh') {
+      for (const [id, labelKey, handler] of [
+        ['export-stl-btn', 'export.stl', exportSurfaceStl],
+        ['export-obj-btn', 'export.obj', exportSurfaceObj],
+      ]) {
+        const meshBtn = document.createElement('button');
+        meshBtn.type = 'button';
+        meshBtn.id = id;
+        meshBtn.className = 'ghost-btn';
+        meshBtn.textContent = t(labelKey);
+        meshBtn.addEventListener('click', () => {
+          closeSheet();
+          try {
+            handler();
+          } catch (error) {
+            console.error(error);
+            showToast(t('export.error'));
+          }
+        });
+        wrap.append(meshBtn);
+      }
     }
 
     if (typeof navigator.share === 'function') {

@@ -1,6 +1,6 @@
 // Surface (mesh) 3D view: marching tetrahedra iso-surface on a coarse grid + WebGL shading.
-const MAX_DIM_FINE = 88;
-const MAX_DIM_COARSE = 68;
+const MAX_DIM_FINE = 96;
+const MAX_DIM_COARSE = 76;
 const MIN_WINDOW_WIDTH = 1;
 const MESH_T0 = 0.48;
 const MESH_PRESET_T0 = 0.22;
@@ -9,6 +9,11 @@ const MAX_PITCH = 1.45;
 const SPIN_SPEED = 0.55;
 const REBUILD_DELAY_MS = 240;
 const MAX_TRIANGLES = 250000;
+// Decimation + smoothing budget for the extracted surface.
+const DECIMATE_ABOVE = 130000;
+const SMOOTH_PASSES = 2;
+const TAUBIN_LAMBDA = 0.5;
+const TAUBIN_MU = -0.53;
 // Standard 6-tetrahedra cube split (all tets share the 0-7 diagonal, so faces match across cubes).
 const TETS = [
   [0, 1, 3, 7],
@@ -115,6 +120,88 @@ function buildField(volume, maxDim) {
   return { cols, rows, slices, data, grads, spacingX: sx, spacingY: sy, spacingZ: sz };
 }
 
+// Vertex-cluster decimation aligned to the voxel grid: each voxel cell collapses to
+// one averaged vertex and degenerate triangles are dropped.
+function clusterMesh(positions, indices, spacing) {
+  const count = positions.length / 3;
+  const cells = new Map();
+  const remap = new Uint32Array(count);
+  const sums = [];
+  const sizes = [];
+  for (let i = 0; i < count; i++) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const z = positions[i * 3 + 2];
+    const key = `${Math.floor(x / spacing[0])},${Math.floor(y / spacing[1])},${Math.floor(z / spacing[2])}`;
+    let id = cells.get(key);
+    if (id === undefined) {
+      id = sizes.length;
+      cells.set(key, id);
+      sums.push(0, 0, 0);
+      sizes.push(0);
+    }
+    sums[id * 3] += x;
+    sums[id * 3 + 1] += y;
+    sums[id * 3 + 2] += z;
+    sizes[id] += 1;
+    remap[i] = id;
+  }
+  const newPositions = new Float32Array(sizes.length * 3);
+  for (let id = 0; id < sizes.length; id++) {
+    newPositions[id * 3] = sums[id * 3] / sizes[id];
+    newPositions[id * 3 + 1] = sums[id * 3 + 1] / sizes[id];
+    newPositions[id * 3 + 2] = sums[id * 3 + 2] / sizes[id];
+  }
+  const newIndices = [];
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = remap[indices[t]];
+    const b = remap[indices[t + 1]];
+    const c = remap[indices[t + 2]];
+    if (a === b || b === c || a === c) {
+      continue;
+    }
+    newIndices.push(a, b, c);
+  }
+  return { positions: newPositions, indices: new Uint32Array(newIndices) };
+}
+
+// Taubin (lambda/mu) smoothing: removes staircase facets without shrinking the bone.
+function taubinSmooth(positions, indices, passes) {
+  const n = positions.length / 3;
+  const sum = new Float32Array(n * 3);
+  const counts = new Uint32Array(n);
+  const factors = [TAUBIN_LAMBDA, TAUBIN_MU];
+  for (let pass = 0; pass < passes * 2; pass++) {
+    sum.fill(0);
+    counts.fill(0);
+    for (let t = 0; t < indices.length; t += 3) {
+      for (let e = 0; e < 3; e++) {
+        const a = indices[t + e];
+        const b = indices[t + ((e + 1) % 3)];
+        sum[a * 3] += positions[b * 3];
+        sum[a * 3 + 1] += positions[b * 3 + 1];
+        sum[a * 3 + 2] += positions[b * 3 + 2];
+        counts[a]++;
+        sum[b * 3] += positions[a * 3];
+        sum[b * 3 + 1] += positions[a * 3 + 1];
+        sum[b * 3 + 2] += positions[a * 3 + 2];
+        counts[b]++;
+      }
+    }
+    const factor = factors[pass % 2];
+    for (let i = 0; i < n; i++) {
+      const c = counts[i];
+      if (!c) {
+        continue;
+      }
+      const inv = 1 / c;
+      positions[i * 3] += factor * (sum[i * 3] * inv - positions[i * 3]);
+      positions[i * 3 + 1] += factor * (sum[i * 3 + 1] * inv - positions[i * 3 + 1]);
+      positions[i * 3 + 2] += factor * (sum[i * 3 + 2] * inv - positions[i * 3 + 2]);
+    }
+  }
+}
+
 const VERT_SRC = `
 attribute vec3 aPos;
 attribute vec3 aNormal;
@@ -213,6 +300,7 @@ export function createMesh3dView({
   const posBuf = gl.createBuffer();
   const normBuf = gl.createBuffer();
   let vertexCount = 0;
+  let meshData = null;
 
   const physW = field.cols * field.spacingX;
   const physH = field.rows * field.spacingY;
@@ -241,6 +329,7 @@ export function createMesh3dView({
   let lastThreshold = null;
   let meshSum = [0, 0, 0];
   let meshCount = 0;
+  let meshTriangles = 0;
 
   function thresholdNow() {
     if (preset) {
@@ -287,30 +376,46 @@ export function createMesh3dView({
   }
 
   function extractMesh(threshold) {
-    const positions = [];
-    const normals = [];
-    let triCount = 0;
     const { cols, rows, slices, data, spacingX: sx, spacingY: sy, spacingZ: sz } = field;
+    const total = cols * rows * slices;
     const cube = new Float32Array(8);
     const cubePos = new Float32Array(24);
-    const tetVals = new Float32Array(4);
-    const tetPts = new Float32Array(12);
+    const cubeId = new Int32Array(8);
+    const vertCache = new Map();
+    const rawPos = [];
+    const rawIdx = [];
+    let triCount = 0;
 
-    const interp = (a, b) => {
-      const va = tetVals[a];
-      const vb = tetVals[b];
-      const t = Math.abs(vb - va) < 1e-6 ? 0.5 : (threshold - va) / (vb - va);
-      const ax = tetPts[a * 3];
-      const ay = tetPts[a * 3 + 1];
-      const az = tetPts[a * 3 + 2];
-      return [ax + (tetPts[b * 3] - ax) * t, ay + (tetPts[b * 3 + 1] - ay) * t, az + (tetPts[b * 3 + 2] - az) * t];
-    };
-    const pushTri = (p0, p1, p2) => {
-      for (const p of [p0, p1, p2]) {
-        const n = gradientNormal(p[0], p[1], p[2]);
-        positions.push(p[0], p[1], p[2]);
-        normals.push(n[0], n[1], n[2]);
+    // Shared vertices: keyed by the grid edge they sit on, so adjacent tetrahedra weld.
+    const edgeVertex = (tet, ka, kb) => {
+      const ca = tet[ka];
+      const cb = tet[kb];
+      const ga = cubeId[ca];
+      const gb = cubeId[cb];
+      const lo = ga < gb ? ga : gb;
+      const hi = ga < gb ? gb : ga;
+      const key = lo * total + hi;
+      const cached = vertCache.get(key);
+      if (cached !== undefined) {
+        return cached;
       }
+      const va = cube[ca];
+      const vb = cube[cb];
+      const k = Math.abs(vb - va) < 1e-6 ? 0.5 : (threshold - va) / (vb - va);
+      const ax = cubePos[ca * 3];
+      const ay = cubePos[ca * 3 + 1];
+      const az = cubePos[ca * 3 + 2];
+      const vi = rawPos.length / 3;
+      rawPos.push(
+        ax + (cubePos[cb * 3] - ax) * k,
+        ay + (cubePos[cb * 3 + 1] - ay) * k,
+        az + (cubePos[cb * 3 + 2] - az) * k,
+      );
+      vertCache.set(key, vi);
+      return vi;
+    };
+    const pushTri = (a, b, c) => {
+      rawIdx.push(a, b, c);
       triCount++;
     };
 
@@ -328,6 +433,7 @@ export function createMesh3dView({
             cubePos[c * 3] = cx * sx;
             cubePos[c * 3 + 1] = cy * sy;
             cubePos[c * 3 + 2] = cz * sz;
+            cubeId[c] = (cz * rows + cy) * cols + cx;
             if (v >= threshold) {
               anyIn = true;
             } else {
@@ -340,12 +446,7 @@ export function createMesh3dView({
           for (const tet of TETS) {
             let mask = 0;
             for (let k = 0; k < 4; k++) {
-              const c = tet[k];
-              tetVals[k] = cube[c];
-              tetPts[k * 3] = cubePos[c * 3];
-              tetPts[k * 3 + 1] = cubePos[c * 3 + 1];
-              tetPts[k * 3 + 2] = cubePos[c * 3 + 2];
-              if (cube[c] >= threshold) {
+              if (cube[tet[k]] >= threshold) {
                 mask |= 1 << k;
               }
             }
@@ -359,17 +460,25 @@ export function createMesh3dView({
             }
             if (inside.length === 1) {
               const i = inside[0];
-              pushTri(interp(i, outside[0]), interp(i, outside[1]), interp(i, outside[2]));
+              pushTri(
+                edgeVertex(tet, i, outside[0]),
+                edgeVertex(tet, i, outside[1]),
+                edgeVertex(tet, i, outside[2]),
+              );
             } else if (inside.length === 3) {
               const o = outside[0];
-              pushTri(interp(o, inside[0]), interp(o, inside[1]), interp(o, inside[2]));
+              pushTri(
+                edgeVertex(tet, o, inside[0]),
+                edgeVertex(tet, o, inside[1]),
+                edgeVertex(tet, o, inside[2]),
+              );
             } else {
               const [i0, i1] = inside;
               const [o0, o1] = outside;
-              const a = interp(i0, o0);
-              const b = interp(i0, o1);
-              const c = interp(i1, o1);
-              const d = interp(i1, o0);
+              const a = edgeVertex(tet, i0, o0);
+              const b = edgeVertex(tet, i0, o1);
+              const c = edgeVertex(tet, i1, o1);
+              const d = edgeVertex(tet, i1, o0);
               pushTri(a, b, c);
               pushTri(a, c, d);
             }
@@ -381,24 +490,76 @@ export function createMesh3dView({
       }
     }
 
-    const pos = new Float32Array(positions);
-    const nrm = new Float32Array(normals);
-    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
-    vertexCount = pos.length / 3;
-    meshCount = vertexCount;
-    if (vertexCount) {
-      let cx = 0;
-      let cy = 0;
-      let cz = 0;
-      for (let i = 0; i < vertexCount; i++) {
-        cx += pos[i * 3];
-        cy += pos[i * 3 + 1];
-        cz += pos[i * 3 + 2];
+    let positions = new Float32Array(rawPos);
+    let indices = new Uint32Array(rawIdx);
+    // Heavy meshes are decimated by voxel-aligned vertex clustering first, then smoothed.
+    if (triCount > DECIMATE_ABOVE) {
+      const clustered = clusterMesh(positions, indices, [sx, sy, sz]);
+      positions = clustered.positions;
+      indices = clustered.indices;
+    }
+    taubinSmooth(positions, indices, SMOOTH_PASSES);
+
+    const n = positions.length / 3;
+    const normals = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const nr = gradientNormal(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+      normals[i * 3] = nr[0];
+      normals[i * 3 + 1] = nr[1];
+      normals[i * 3 + 2] = nr[2];
+    }
+    // Orient triangles outward so STL/OBJ exports have consistent face normals.
+    for (let t = 0; t < indices.length; t += 3) {
+      const a = indices[t];
+      const b = indices[t + 1];
+      const c = indices[t + 2];
+      const ux = positions[b * 3] - positions[a * 3];
+      const uy = positions[b * 3 + 1] - positions[a * 3 + 1];
+      const uz = positions[b * 3 + 2] - positions[a * 3 + 2];
+      const vx = positions[c * 3] - positions[a * 3];
+      const vy = positions[c * 3 + 1] - positions[a * 3 + 1];
+      const vz = positions[c * 3 + 2] - positions[a * 3 + 2];
+      const fx = uy * vz - uz * vy;
+      const fy = uz * vx - ux * vz;
+      const fz = ux * vy - uy * vx;
+      const gx = normals[a * 3] + normals[b * 3] + normals[c * 3];
+      const gy = normals[a * 3 + 1] + normals[b * 3 + 1] + normals[c * 3 + 1];
+      const gz = normals[a * 3 + 2] + normals[b * 3 + 2] + normals[c * 3 + 2];
+      if (fx * gx + fy * gy + fz * gz < 0) {
+        indices[t + 1] = c;
+        indices[t + 2] = b;
       }
-      meshSum = [cx / vertexCount, cy / vertexCount, cz / vertexCount];
+    }
+
+    // GPU draw is non-indexed (WebGL1 safe); export keeps the compact indexed mesh.
+    const vcount = indices.length;
+    const flatPos = new Float32Array(vcount * 3);
+    const flatNrm = new Float32Array(vcount * 3);
+    for (let i = 0; i < vcount; i++) {
+      const vi = indices[i];
+      flatPos[i * 3] = positions[vi * 3];
+      flatPos[i * 3 + 1] = positions[vi * 3 + 1];
+      flatPos[i * 3 + 2] = positions[vi * 3 + 2];
+      flatNrm[i * 3] = normals[vi * 3];
+      flatNrm[i * 3 + 1] = normals[vi * 3 + 1];
+      flatNrm[i * 3 + 2] = normals[vi * 3 + 2];
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, flatPos, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, flatNrm, gl.STATIC_DRAW);
+    vertexCount = vcount;
+    meshCount = n;
+    meshTriangles = vcount / 3;
+    meshData = { positions, normals, indices };
+    meshSum = [0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      meshSum[0] += positions[i * 3];
+      meshSum[1] += positions[i * 3 + 1];
+      meshSum[2] += positions[i * 3 + 2];
+    }
+    if (n) {
+      meshSum = meshSum.map((value) => value / n);
     }
   }
 
@@ -688,7 +849,8 @@ export function createMesh3dView({
       schedule();
     },
     getCanvas: () => canvas,
-    getMeshInfo: () => ({ vertices: meshCount, center: meshSum }),
+    getMeshData: () => meshData,
+    getMeshInfo: () => ({ vertices: meshCount, triangles: meshTriangles, center: meshSum }),
     render: schedule,
     destroy() {
       destroyed = true;
