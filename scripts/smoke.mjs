@@ -950,6 +950,24 @@ try {
     await page.selectOption('#mip-preset-select', 'auto');
     await page.waitForTimeout(400);
 
+    // --- 3D rotation video export ---
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    await page.waitForSelector('#export-video-btn');
+    const [videoDownload] = await Promise.all([
+      page.waitForEvent('download', { timeout: 30000 }),
+      page.locator('#export-video-btn').click(),
+    ]);
+    assert(
+      videoDownload.suggestedFilename().endsWith('.webm'),
+      `3D rotation video downloads as webm (${videoDownload.suggestedFilename()})`,
+    );
+    await page.waitForFunction(
+      () => !document.getElementById('mip-spin-btn').classList.contains('active'),
+      null,
+      { timeout: 5000 },
+    );
+
     await page.selectOption('#mip-engine-select', 'mesh');
     await page.waitForTimeout(1200);
     const meshState = await page.evaluate(() => ({

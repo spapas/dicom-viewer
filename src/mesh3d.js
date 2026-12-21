@@ -232,6 +232,7 @@ export function createMesh3dView({
   let panU = 0;
   let panV = 0;
   let spin = false;
+  let spinSpeed = SPIN_SPEED;
   let spinRaf = 0;
   let lastSpinTs = 0;
   let rafId = 0;
@@ -518,7 +519,7 @@ export function createMesh3dView({
     if (!drag && pointers.size === 0) {
       const dt = lastSpinTs ? Math.min(0.05, (ts - lastSpinTs) / 1000) : 0.016;
       if (dt > 0) {
-        yaw += dt * SPIN_SPEED;
+        yaw += dt * spinSpeed;
         schedule();
       }
     }
@@ -526,8 +527,9 @@ export function createMesh3dView({
     spinRaf = requestAnimationFrame(spinLoop);
   }
 
-  function setSpin(next) {
+  function setSpin(next, speed = SPIN_SPEED) {
     spin = Boolean(next);
+    spinSpeed = speed > 0 ? speed : SPIN_SPEED;
     cancelAnimationFrame(spinRaf);
     spinRaf = 0;
     lastSpinTs = 0;

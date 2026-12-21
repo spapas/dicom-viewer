@@ -178,7 +178,15 @@ void main() {
           float key = max(dot(n, keyDir), 0.0);
           float fill = max(dot(n, fillDir), 0.0);
           float spec = pow(max(dot(n, halfVec), 0.0), 24.0) * 0.22;
-          float shade = 0.22 + 0.62 * key + 0.20 * fill + spec;
+          // Soft ambient occlusion: probe density toward the key light (cheap self-shadowing).
+          float occ = 0.0;
+          for (int i = 1; i <= 3; i++) {
+            float d = uStep * 1.7 * float(i);
+            float sv = texture(uVol, samplePos(rel + keyDir * d)).r;
+            occ += clamp((sv - threshold) / range, 0.0, 1.0) * (1.0 - 0.25 * float(i - 1));
+          }
+          occ = clamp(occ / 2.25, 0.0, 1.0);
+          float shade = 0.2 + 0.62 * key * (1.0 - 0.55 * occ) + 0.2 * fill + spec * (1.0 - 0.45 * occ);
           float depth = clamp((t - tNear) / rayLen, 0.0, 1.0);
           float base = clamp((val - uLow) * uInvWidth, 0.0, 1.0) * 255.0;
           vec3 tint = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.96, 0.88), smoothstep(0.35, 0.9, base / 255.0));
@@ -292,6 +300,7 @@ export function createGpuView({
   let panU = 0;
   let panV = 0;
   let spin = false;
+  let spinSpeed = SPIN_SPEED;
   let spinRaf = 0;
   let lastSpinTs = 0;
   let rafId = 0;
@@ -448,7 +457,7 @@ export function createGpuView({
     if (!drag && pointers.size === 0) {
       const dt = lastSpinTs ? Math.min(0.05, (ts - lastSpinTs) / 1000) : 0.016;
       if (dt > 0) {
-        yaw += dt * SPIN_SPEED;
+        yaw += dt * spinSpeed;
         schedule(true);
       }
     }
@@ -456,8 +465,9 @@ export function createGpuView({
     spinRaf = requestAnimationFrame(spinLoop);
   }
 
-  function setSpin(next) {
+  function setSpin(next, speed = SPIN_SPEED) {
     spin = Boolean(next);
+    spinSpeed = speed > 0 ? speed : SPIN_SPEED;
     cancelAnimationFrame(spinRaf);
     spinRaf = 0;
     lastSpinTs = 0;

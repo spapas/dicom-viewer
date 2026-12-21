@@ -42,6 +42,9 @@ const MIP_PRESETS = {
 const MIP_PRESET_IDS = ['auto', ...Object.keys(MIP_PRESETS)];
 const CLIP_AXIS_LABELS = ['X', 'Y', 'Z'];
 const CLIP_MAX_PERCENT = 95;
+const SPIN_VIDEO_MS = 3600;
+const VIDEO_FPS = 30;
+const VIDEO_BPS = 8_000_000;
 let mipEngine = loadMipEngine();
 
 function loadMipEngine() {
@@ -2079,6 +2082,57 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+// Records one full 360-degree spin of the active 3D canvas to a WebM file.
+async function exportSpinVideo() {
+  const view = state.mip;
+  if (!view) {
+    showToast(t('toast.videoNeeds3d'));
+    return;
+  }
+  const canvas = view.getCanvas();
+  if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    showToast(t('toast.videoFailed'));
+    return;
+  }
+  const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((type) =>
+    MediaRecorder.isTypeSupported(type),
+  );
+  if (!mime) {
+    showToast(t('toast.videoFailed'));
+    return;
+  }
+  showToast(t('toast.videoRecording'));
+  view.setSpin(true, (Math.PI * 2) / (SPIN_VIDEO_MS / 1000));
+  // Let the first preview frame settle so the captured stream keeps one canvas size.
+  const settleMs = 160;
+  await new Promise((resolve) => setTimeout(resolve, settleMs));
+  const stream = canvas.captureStream(VIDEO_FPS);
+  const chunks = [];
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: VIDEO_BPS });
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size) {
+      chunks.push(event.data);
+    }
+  };
+  const stopped = new Promise((resolve) => {
+    recorder.onstop = resolve;
+  });
+  recorder.start();
+  await new Promise((resolve) => setTimeout(resolve, SPIN_VIDEO_MS - settleMs));
+  recorder.stop();
+  await stopped;
+  stream.getTracks().forEach((track) => track.stop());
+  if (state.mip === view) {
+    view.setSpin(false);
+  }
+  if (!chunks.length) {
+    showToast(t('toast.videoFailed'));
+    return;
+  }
+  const series = state.seriesList[state.activeSeries];
+  downloadBlob(new Blob(chunks, { type: 'video/webm' }), `dicom-3d-${series?.patientId || 'spin'}.webm`);
+}
+
 function ellipsizeText(ctx, text, maxWidth) {
   if (ctx.measureText(text).width <= maxWidth) {
     return text;
@@ -2594,6 +2648,22 @@ function openExportSheet() {
       });
     });
     wrap.append(png, json, print);
+
+    if (state.mip) {
+      const video = document.createElement('button');
+      video.type = 'button';
+      video.id = 'export-video-btn';
+      video.className = 'ghost-btn';
+      video.textContent = t('export.video');
+      video.addEventListener('click', () => {
+        closeSheet();
+        exportSpinVideo().catch((error) => {
+          console.error(error);
+          showToast(t('toast.videoFailed'));
+        });
+      });
+      wrap.append(video);
+    }
 
     if (typeof navigator.share === 'function') {
       const share = document.createElement('button');
