@@ -534,6 +534,11 @@ try {
       'circular ROI shows mean/SD/min/max/area',
     );
     assert((await page.locator('#measure-layer circle').count()) >= 2, 'ROI circle drawn on overlay');
+    assert(
+      (await page.locator('#measure-actions').isVisible()) &&
+        (await page.locator('#measure-count').textContent()) === '3',
+      'floating measure actions bar shows undo/clear with count',
+    );
     await page.screenshot({ path: join(SHOT_DIR, 'shot-measurements.png') });
 
     // --- Export measurements JSON + image PNG (stack view) ---
@@ -595,6 +600,7 @@ try {
     console.log('ok - undo removes ROI');
     await page.locator('#clear-measure-btn').click();
     assert((await page.locator('#measure-layer text').count()) === 0, 'clear measurements removes overlays');
+    assert(await page.locator('#measure-actions').isHidden(), 'measure actions bar hides when empty');
 
     // --- HU probe on long press ---
     await page.locator('.mode-btn[data-mode="scroll"]').click();
@@ -690,6 +696,11 @@ try {
     await page.mouse.click(axBox.x + axBox.width * 0.35, axBox.y + axBox.height * 0.42);
     await page.mouse.click(axBox.x + axBox.width * 0.65, axBox.y + axBox.height * 0.58);
     await page.waitForTimeout(250);
+    assert(
+      (await page.locator('#measure-actions').isVisible()) &&
+        (await page.locator('#measure-count').textContent()) === '1',
+      'measure actions bar tracks MPR measurements',
+    );
     await page.screenshot({ path: join(SHOT_DIR, 'shot-mpr-measure.png') });
     await page.locator('#export-btn').click();
     await page.waitForSelector('#sheet:not([hidden])');

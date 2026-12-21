@@ -925,6 +925,63 @@ body:not(.has-study) .measure-layer {
   display: none;
 }
 
+#measure-actions {
+  position: absolute;
+  left: calc(50% + var(--panel-w) / 2);
+  bottom: calc(var(--series-strip-h) + 34px);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(11, 17, 24, 0.9);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+#measure-actions[hidden] {
+  display: none;
+}
+
+body.mip-mode #measure-actions {
+  display: none;
+}
+
+body.focus-mode #measure-actions {
+  bottom: calc(34px + var(--safe-bottom));
+}
+
+#measure-count {
+  min-width: 20px;
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+#measure-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--chrome-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#measure-actions button:active {
+  background: #1c2938;
+}
+
 #probe-tip {
   position: fixed;
   z-index: 60;

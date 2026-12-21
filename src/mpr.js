@@ -147,6 +147,7 @@ export function createMprView({
   getObliqueLabel,
   onCrosshair,
   onWindowChange,
+  onMeasureChange,
 }) {
   const cells = {};
   const scratch = {};
@@ -569,6 +570,7 @@ export function createMprView({
           text: measureValue(mode, points, planeGridSpacing(plane)),
         });
         pending.points = [];
+        onMeasureChange?.();
       }
       drawPlane(plane, false);
       return;
@@ -679,6 +681,7 @@ export function createMprView({
     clearMeasurements() {
       measurements.length = 0;
       pending.points = [];
+      onMeasureChange?.();
       redraw({});
     },
     undoLastMeasurement() {
@@ -686,6 +689,7 @@ export function createMprView({
         pending.points.pop();
       } else {
         measurements.pop();
+        onMeasureChange?.();
       }
       redraw({});
     },

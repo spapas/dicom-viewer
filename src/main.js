@@ -111,6 +111,10 @@ const els = {
   mipZoomIn: $('mip-zoom-in'),
   mipZoomOut: $('mip-zoom-out'),
   mipResetBtn: $('mip-reset-btn'),
+  measureActions: $('measure-actions'),
+  measureCount: $('measure-count'),
+  measureUndoBtn: $('measure-undo-btn'),
+  measureClearBtn: $('measure-clear-btn'),
   patientName: $('patient-name'),
   studyDesc: $('study-desc'),
   ovModality: $('ov-modality'),
@@ -737,7 +741,25 @@ function measureText(type, points) {
   return `${Math.round((Math.acos(cos) * 180) / Math.PI)}°`;
 }
 
+function measurementCount() {
+  if (state.mip) {
+    return 0;
+  }
+  if (state.mpr) {
+    return state.mpr.getMeasurements().length;
+  }
+  return state.measurements.length + state.rois.length;
+}
+
+// Floating undo/clear bar appears whenever there is something to manage.
+function updateMeasureActions() {
+  const count = measurementCount();
+  els.measureActions.hidden = count <= 0 || state.activeSeries < 0;
+  els.measureCount.textContent = String(count);
+}
+
 function renderMeasurements() {
+  updateMeasureActions();
   const svg = els.measureLayer;
   const width = els.viewport.clientWidth;
   const height = els.viewport.clientHeight;
@@ -1332,6 +1354,7 @@ function toggleLanguage() {
 /* ---------- MPR (three-plane volume) ---------- */
 
 function updateMprOverlays() {
+  updateMeasureActions();
   if (!state.mpr) {
     return;
   }
@@ -1428,6 +1451,7 @@ function enterMpr() {
         getObliqueLabel: () => t('mpr.oblique'),
         onCrosshair: () => updateMprOverlays(),
         onWindowChange: () => updateMprOverlays(),
+        onMeasureChange: () => updateMeasureActions(),
       });
       state.gestures?.setEnabled(false);
       hideBusy();
@@ -2226,6 +2250,7 @@ function resetInteraction() {
   state.gestures?.setMode(Mode.SCROLL);
   state.gestures?.setEnabled(true);
   setFocusMode(false);
+  updateMeasureActions();
 }
 
 async function handleFiles(fileList) {
@@ -2513,6 +2538,12 @@ function bindUi() {
   els.emptyLangBtn.addEventListener('click', toggleLanguage);
   els.focusBtn.addEventListener('click', () => setFocusMode(true));
   els.focusExit.addEventListener('click', () => setFocusMode(false));
+
+  els.measureUndoBtn.addEventListener('click', undoLast);
+  els.measureClearBtn.addEventListener('click', () => {
+    clearMeasurements();
+    showToast(t('toast.cleared'));
+  });
 
   els.viewport.addEventListener('contextmenu', (event) => event.preventDefault());
   els.viewport.addEventListener('pointerdown', onMeasurePointerDown);
