@@ -73,6 +73,8 @@ const els = {
   folderInput: $('folder-input'),
   openBtn: $('open-btn'),
   glossaryBtn: $('glossary-btn'),
+  helpBtn: $('help-btn'),
+  studyInfo: $('study-info'),
   resetBtn: $('reset-btn'),
   closeBtn: $('close-btn'),
   termTip: $('term-tip'),
@@ -113,6 +115,7 @@ const els = {
   mipResetBtn: $('mip-reset-btn'),
   measureActions: $('measure-actions'),
   measureCount: $('measure-count'),
+  measureListBtn: $('measure-list-btn'),
   measureUndoBtn: $('measure-undo-btn'),
   measureClearBtn: $('measure-clear-btn'),
   patientName: $('patient-name'),
@@ -517,8 +520,200 @@ function openGlossarySheet(initialQuery = '') {
   });
 }
 
+/* ---------- Help guide + study info + measurement list sheets ---------- */
+
+const HELP_SECTIONS = [
+  ['open', ['open']],
+  ['browse', ['browse']],
+  ['view', ['view']],
+  ['measure', ['measure']],
+  ['mpr', ['mpr']],
+  ['3d', ['3d']],
+  ['glossary', ['glossary']],
+  ['export', ['export']],
+  ['safety', ['safety']],
+];
+
+function openHelpSheet() {
+  openSheet(t('help.title'), (body) => {
+    const intro = document.createElement('p');
+    intro.className = 'help-intro';
+    intro.textContent = t('help.intro');
+    body.append(intro);
+    for (const [section] of HELP_SECTIONS) {
+      const title = document.createElement('h3');
+      title.className = 'help-heading';
+      title.textContent = t(`help.${section}.title`);
+      const text = document.createElement('p');
+      text.className = 'help-text';
+      text.textContent = t(`help.${section}.text`);
+      body.append(title, text);
+    }
+  });
+}
+
+function openStudyInfoSheet() {
+  const series = state.seriesList[state.activeSeries];
+  if (!series) {
+    return;
+  }
+  openSheet(t('info.title'), (body) => {
+    const rows = [
+      ['info.patient', series.patientName],
+      ['info.id', series.patientId],
+      ['info.date', formatDate(series.studyDate)],
+      ['info.study', series.studyDescription],
+      ['info.bodyPart', series.bodyPart],
+      ['info.modality', series.modality],
+      ['info.series', series.description],
+      ['info.number', series.seriesNumber],
+      ['info.images', series.imageCount],
+      ['info.matrix', series.columns && series.rows ? `${series.columns} × ${series.rows}` : ''],
+      [
+        'info.spacing',
+        series.pixelSpacing?.length === 2
+          ? `${series.pixelSpacing[1].toFixed(2)} × ${series.pixelSpacing[0].toFixed(2)} mm`
+          : '',
+      ],
+      ['info.thickness', series.sliceThickness ? `${series.sliceThickness} mm` : ''],
+      ['info.tr', series.repetitionTime ? `${series.repetitionTime} ms` : ''],
+      ['info.te', series.echoTime ? `${series.echoTime} ms` : ''],
+      ['info.field', series.fieldStrength ? `${series.fieldStrength} T` : ''],
+      ['info.kvp', series.kvp ? `${series.kvp} kV` : ''],
+      ['info.kernel', series.kernel],
+      ['info.scanner', [series.manufacturer, series.model].filter(Boolean).join(' ')],
+      ['info.institution', series.institutionName],
+    ];
+    const list = document.createElement('dl');
+    list.className = 'info-list';
+    for (const [labelKey, value] of rows) {
+      if (value === undefined || value === null || value === '') {
+        continue;
+      }
+      const dt = document.createElement('dt');
+      dt.textContent = t(labelKey);
+      const dd = document.createElement('dd');
+      dd.textContent = String(value);
+      list.append(dt, dd);
+    }
+    body.append(list);
+  });
+}
+
+function openMeasureManagerSheet() {
+  openSheet(t('measure.list'), (body) => {
+    const list = document.createElement('div');
+    list.className = 'measure-list';
+    const entries = [];
+
+    if (state.mpr) {
+      state.mpr.getMeasurements().forEach((item, index) => {
+        entries.push({
+          title: `${t(`measure.${item.type}`)} · ${item.text}`,
+          location: `${t(`plane.${item.plane}`)} · ${t('measure.slice', { n: item.slice + 1 })}`,
+          jump: () => {
+            state.mpr?.jumpToPlaneSlice(item.plane, item.slice);
+            updateMprOverlays();
+          },
+          remove: () => {
+            state.mpr?.removeMeasurementAt(index);
+            updateMeasureActions();
+          },
+        });
+      });
+    } else {
+      const imageIds = state.seriesList[state.activeSeries]?.imageIds ?? [];
+      state.measurements.forEach((item, index) => {
+        const slice = imageIds.indexOf(item.imageId);
+        entries.push({
+          title: `${t(`measure.${item.type}`)} · ${item.text}`,
+          location: t('measure.slice', { n: slice + 1 }),
+          jump: slice >= 0 ? () => viewer.setSlice(slice) : null,
+          remove: () => {
+            state.measurements.splice(index, 1);
+            renderOverlay();
+          },
+        });
+      });
+      state.rois.forEach((roi, index) => {
+        const slice = imageIds.indexOf(roi.imageId);
+        const unit = roi.stats.unit ? ` ${roi.stats.unit}` : '';
+        entries.push({
+          title: `ROI · ${roi.stats.mean.toFixed(0)}${unit} ± ${roi.stats.sd.toFixed(0)}`,
+          location: `${t('measure.slice', { n: slice + 1 })} · ${roi.stats.areaCm2.toFixed(2)} cm²`,
+          jump: slice >= 0 ? () => viewer.setSlice(slice) : null,
+          remove: () => {
+            state.rois.splice(index, 1);
+            renderOverlay();
+          },
+        });
+      });
+    }
+
+    if (!entries.length) {
+      const empty = document.createElement('p');
+      empty.className = 'glossary-empty';
+      empty.textContent = t('measure.empty');
+      list.append(empty);
+      body.append(list);
+      return;
+    }
+
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'measure-row';
+      const info = document.createElement('div');
+      info.className = 'measure-info';
+      const title = document.createElement('div');
+      title.className = 'measure-title';
+      title.textContent = entry.title;
+      const location = document.createElement('div');
+      location.className = 'measure-location';
+      location.textContent = entry.location;
+      info.append(title, location);
+      row.append(info);
+
+      if (entry.jump) {
+        const jump = document.createElement('button');
+        jump.type = 'button';
+        jump.className = 'measure-btn';
+        jump.textContent = t('measure.jump');
+        jump.addEventListener('click', () => {
+          closeSheet();
+          entry.jump();
+        });
+        row.append(jump);
+      }
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'measure-btn danger';
+      remove.textContent = t('measure.delete');
+      remove.addEventListener('click', () => {
+        entry.remove();
+        updateMeasureActions();
+        openMeasureManagerSheet();
+      });
+      row.append(remove);
+      list.append(row);
+    }
+    body.append(list);
+  });
+}
+
 function bindGlossary() {
   els.glossaryBtn.addEventListener('click', () => openGlossarySheet());
+  els.helpBtn.addEventListener('click', openHelpSheet);
+  els.studyInfo.addEventListener('click', () => {
+    if (state.activeSeries >= 0) {
+      openStudyInfoSheet();
+    }
+  });
+  els.studyInfo.addEventListener('keydown', (event) => {
+    if ((event.key === 'Enter' || event.key === ' ') && state.activeSeries >= 0) {
+      event.preventDefault();
+      openStudyInfoSheet();
+    }
+  });
   els.sheetClose.addEventListener('click', closeSheet);
   els.sheetBackdrop.addEventListener('click', closeSheet);
   window.addEventListener('keydown', (event) => {
@@ -2539,6 +2734,7 @@ function bindUi() {
   els.focusBtn.addEventListener('click', () => setFocusMode(true));
   els.focusExit.addEventListener('click', () => setFocusMode(false));
 
+  els.measureListBtn.addEventListener('click', openMeasureManagerSheet);
   els.measureUndoBtn.addEventListener('click', undoLast);
   els.measureClearBtn.addEventListener('click', () => {
     clearMeasurements();

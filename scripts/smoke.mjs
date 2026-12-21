@@ -584,23 +584,71 @@ try {
       'export PNG downloads a valid image',
     );
 
+    // --- Measurement list sheet: list + delete individual ---
+    await page.locator('#measure-list-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const listBefore = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.measure-row').length,
+      titles: [...document.querySelectorAll('.measure-title')].map((el) => el.textContent),
+      hasJump: !!document.querySelector('.measure-row .measure-btn:not(.danger)'),
+    }));
+    console.log('measure list:', JSON.stringify(listBefore));
+    assert(
+      listBefore.rows === 3 &&
+        listBefore.titles.some((x) => /mm$/.test(x)) &&
+        listBefore.titles.some((x) => /°$/.test(x)) &&
+        listBefore.titles.some((x) => /^ROI/.test(x)) &&
+        listBefore.hasJump,
+      'measurement manager lists distance, angle and ROI with jump/delete',
+    );
+    await page.locator('.measure-row .measure-btn.danger').first().click();
+    await page.waitForFunction(() => document.querySelectorAll('.measure-row').length === 2, null, { timeout: 5000 });
+    await page.locator('#sheet-close').click();
+    await page.waitForSelector('#sheet', { state: 'hidden' });
+    assert((await page.locator('#measure-layer text').count()) === 3, 'deleting from list removes that measurement');
+
     // --- Undo removes the last overlays one by one ---
-    await page.locator('#undo-btn').click();
     await page.locator('#undo-btn').click();
     await page.waitForFunction(
       () => [...document.querySelectorAll('#measure-layer text')].every((t) => !/mm$|°$/.test(t.textContent)),
       null,
       { timeout: 5000 },
     );
-    console.log('ok - undo removes last measurements');
+    console.log('ok - undo removes last measurement');
     await page.locator('#undo-btn').click();
     await page.waitForFunction(() => document.querySelectorAll('#measure-layer circle').length === 0, null, {
       timeout: 5000,
     });
     console.log('ok - undo removes ROI');
-    await page.locator('#clear-measure-btn').click();
-    assert((await page.locator('#measure-layer text').count()) === 0, 'clear measurements removes overlays');
+    await page.locator('.mode-btn[data-mode="scroll"]').click();
     assert(await page.locator('#measure-actions').isHidden(), 'measure actions bar hides when empty');
+
+    // --- Help guide + study info sheets ---
+    await page.locator('#help-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const helpState = await page.evaluate(() => ({
+      title: document.getElementById('sheet-title').textContent,
+      body: document.getElementById('sheet-body').innerText,
+    }));
+    assert(
+      helpState.title === 'Οδηγός χρήσης' && /MPR/.test(helpState.body) && /Ασφάλεια/.test(helpState.body),
+      'help guide explains the tools in plain language',
+    );
+    await page.locator('#sheet-close').click();
+    await page.locator('#study-info').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const infoState = await page.evaluate(() => ({
+      title: document.getElementById('sheet-title').textContent,
+      body: document.getElementById('sheet-body').innerText,
+    }));
+    assert(
+      infoState.title === 'Πληροφορίες εξέτασης' &&
+        /Test Multi Slice/.test(infoState.body) &&
+        /128 × 128/.test(infoState.body),
+      'study info sheet shows exam details',
+    );
+    await page.locator('#sheet-close').click();
+    await page.waitForSelector('#sheet', { state: 'hidden' });
 
     // --- HU probe on long press ---
     await page.locator('.mode-btn[data-mode="scroll"]').click();

@@ -20,10 +20,13 @@
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
           </svg>
         </button>
-        <div id="study-info">
+        <div id="study-info" role="button" tabindex="0" title="Πληροφορίες εξέτασης" data-i18n-title="info.title" data-i18n-aria="info.title">
           <div id="patient-name">—</div>
           <div id="study-desc"></div>
         </div>
+        <button id="help-btn" class="icon-btn" aria-label="Οδηγός χρήσης" title="Οδηγός χρήσης" data-i18n-aria="help.title" data-i18n-title="help.title">
+          <span class="help-glyph" aria-hidden="true">?</span>
+        </button>
         <button id="glossary-btn" class="icon-btn" aria-label="Λεξικό ιατρικών όρων" title="Λεξικό όρων" data-i18n-aria="glossary.title" data-i18n-title="glossary.title">
           <svg class="stroke" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H19v15H5.5A1.5 1.5 0 0 0 4 20.5z" />
@@ -75,7 +78,10 @@
         <div id="offline-badge" data-i18n="status.offline">Εκτός σύνδεσης</div>
 
         <div id="measure-actions" hidden>
-          <span id="measure-count" class="mono">0</span>
+          <button id="measure-list-btn" type="button">
+            <span id="measure-count" class="mono">0</span>
+            <span data-i18n="measure.list">Λίστα</span>
+          </button>
           <button id="measure-undo-btn" type="button">
             <span aria-hidden="true">↶</span>
             <span data-i18n="mode.undo">Αναίρεση</span>

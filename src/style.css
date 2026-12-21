@@ -63,6 +63,13 @@ body {
   flex: 1;
   min-width: 0;
   line-height: 1.25;
+  cursor: pointer;
+}
+
+.help-glyph {
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 #patient-name {
@@ -571,6 +578,95 @@ body:not(.has-study) .slice-slider {
   line-height: 1.4;
 }
 
+/* Help / info / measure list sheets */
+.help-intro {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.help-heading {
+  margin: 14px 0 3px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.help-text {
+  margin: 0;
+  color: #cfdbe8;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.info-list {
+  display: grid;
+  grid-template-columns: minmax(120px, 42%) 1fr;
+  gap: 7px 12px;
+  margin: 0;
+}
+
+.info-list dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.info-list dd {
+  margin: 0;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
+.measure-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.measure-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--chrome-2);
+}
+
+.measure-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.measure-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.measure-location {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.measure-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--chrome);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.measure-btn.danger {
+  color: #fca5a5;
+}
+
 /* PACS / DICOMweb sheet */
 #pacs-url,
 #pacs-token {
@@ -955,11 +1051,15 @@ body.focus-mode #measure-actions {
 }
 
 #measure-count {
-  min-width: 20px;
+  min-width: 14px;
   color: var(--accent);
   font-size: 0.78rem;
   font-weight: 700;
   text-align: center;
+}
+
+#measure-list-btn {
+  padding-left: 9px;
 }
 
 #measure-actions button {

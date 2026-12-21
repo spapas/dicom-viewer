@@ -693,6 +693,30 @@ export function createMprView({
       }
       redraw({});
     },
+    removeMeasurementAt(index) {
+      if (index < 0 || index >= measurements.length) {
+        return;
+      }
+      measurements.splice(index, 1);
+      onMeasureChange?.();
+      redraw({});
+    },
+    jumpToPlaneSlice(plane, slice) {
+      const before = { ...crosshair };
+      if (plane === 'axial') {
+        crosshair.z = clamp(slice, 0, volume.slices - 1);
+      } else if (plane === 'coronal') {
+        crosshair.y = clamp(slice, 0, volume.rows - 1);
+      } else {
+        crosshair.x = clamp(slice, 0, volume.cols - 1);
+      }
+      onCrosshair?.({ ...crosshair, labels });
+      redraw({
+        axial: before.z !== crosshair.z,
+        coronal: before.y !== crosshair.y,
+        sagittal: before.x !== crosshair.x,
+      });
+    },
     getMeasurements: () =>
       measurements.map((item) => ({
         type: item.type,
