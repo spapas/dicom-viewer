@@ -15,7 +15,7 @@
   <body>
     <div id="app">
       <header id="topbar">
-        <button id="open-btn" class="icon-btn" aria-label="Άνοιγμα αρχείων ή φακέλου" title="Άνοιγμα">
+        <button id="open-btn" class="icon-btn" aria-label="Άνοιγμα αρχείων ή φακέλου" title="Άνοιγμα" data-i18n-aria="open.title" data-i18n-title="open.title">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
           </svg>
@@ -24,18 +24,18 @@
           <div id="patient-name">—</div>
           <div id="study-desc"></div>
         </div>
-        <button id="glossary-btn" class="icon-btn" aria-label="Λεξικό ιατρικών όρων" title="Λεξικό όρων">
+        <button id="glossary-btn" class="icon-btn" aria-label="Λεξικό ιατρικών όρων" title="Λεξικό όρων" data-i18n-aria="glossary.title" data-i18n-title="glossary.title">
           <svg class="stroke" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H19v15H5.5A1.5 1.5 0 0 0 4 20.5z" />
             <path d="M8 8.5h6M8 12h4" />
           </svg>
         </button>
-        <button id="reset-btn" class="icon-btn" aria-label="Επαναφορά προβολής" title="Επαναφορά προβολής">
+        <button id="reset-btn" class="icon-btn" aria-label="Επαναφορά προβολής" title="Επαναφορά προβολής" data-i18n-aria="reset.title" data-i18n-title="reset.title">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 5a7 7 0 1 1-6.6 4.7l1.9.7A5 5 0 1 0 12 7v3L7.5 6 12 2z" />
           </svg>
         </button>
-        <button id="close-btn" class="icon-btn" aria-label="Κλείσιμο εξέτασης" title="Κλείσιμο εξέτασης">
+        <button id="close-btn" class="icon-btn" aria-label="Κλείσιμο εξέτασης" title="Κλείσιμο εξέτασης" data-i18n-aria="close.title" data-i18n-title="close.title">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z" />
           </svg>
@@ -62,7 +62,7 @@
           </div>
         </div>
 
-        <button id="focus-exit" type="button" aria-label="Έξοδος από πλήρη προβολή">Έξοδος</button>
+        <button id="focus-exit" type="button" aria-label="Έξοδος από πλήρη προβολή" data-i18n="focus.exit">Έξοδος</button>
 
         <div id="overlay-tl" class="overlay">
           <span id="ov-modality"></span>
@@ -77,6 +77,7 @@
           class="slice-slider"
           role="slider"
           aria-label="Τομή"
+          data-i18n-aria="slider.aria"
           aria-orientation="vertical"
           tabindex="0"
           hidden
@@ -94,12 +95,13 @@
             </svg>
           </div>
           <h1>DICOM Viewer</h1>
-          <p class="hint">CT / MR στον browser. Τοπική προβολή — τα αρχεία δεν ανεβαίνουν πουθενά.</p>
+          <p class="hint" data-i18n="empty.hint">CT / MR στον browser. Τοπική προβολή — τα αρχεία δεν ανεβαίνουν πουθενά.</p>
           <div class="empty-actions">
-            <button id="empty-open-btn" class="primary-btn">Επιλογή αρχείων</button>
-            <button id="empty-folder-btn" class="ghost-btn">Επιλογή φακέλου</button>
+            <button id="empty-open-btn" class="primary-btn" data-i18n="empty.openFiles">Επιλογή αρχείων</button>
+            <button id="empty-folder-btn" class="ghost-btn" data-i18n="empty.openFolder">Επιλογή φακέλου</button>
           </div>
-          <p class="hint small">Δέχεται .dcm, αρχεία χωρίς κατάληξη ή .zip</p>
+          <p class="hint small" data-i18n="empty.formats">Δέχεται .dcm, αρχεία χωρίς κατάληξη ή .zip</p>
+          <button id="empty-lang-btn" class="lang-link" type="button">English</button>
         </section>
 
         <div id="busy" hidden>
@@ -110,22 +112,23 @@
         <div id="toast" role="status" aria-live="polite"></div>
       </main>
 
-      <nav id="toolbar" aria-label="Εργαλεία">
+      <nav id="toolbar" aria-label="Εργαλεία" data-i18n-aria="toolbar.aria">
         <div id="toolbar-scroll" class="toolbar-scroll">
-          <button class="mode-btn active" data-mode="scroll" aria-pressed="true">Κύλιση</button>
-          <button class="mode-btn" data-mode="window" aria-pressed="false" title="Παράθυρο / Επίπεδο">W/L</button>
-          <button class="mode-btn" data-mode="zoom" aria-pressed="false">Ζουμ</button>
-          <button class="mode-btn" data-mode="pan" aria-pressed="false">Μετακίνηση</button>
-          <button class="mode-btn" data-mode="distance" aria-pressed="false">Απόσταση</button>
-          <button class="mode-btn" data-mode="angle" aria-pressed="false">Γωνία</button>
+          <button class="mode-btn active" data-mode="scroll" aria-pressed="true" data-i18n="mode.scroll">Κύλιση</button>
+          <button class="mode-btn" data-mode="window" aria-pressed="false" title="Παράθυρο / Επίπεδο" data-i18n-title="mode.windowTitle">W/L</button>
+          <button class="mode-btn" data-mode="zoom" aria-pressed="false" data-i18n="mode.zoom">Ζουμ</button>
+          <button class="mode-btn" data-mode="pan" aria-pressed="false" data-i18n="mode.pan">Μετακίνηση</button>
+          <button class="mode-btn" data-mode="distance" aria-pressed="false" data-i18n="mode.distance">Απόσταση</button>
+          <button class="mode-btn" data-mode="angle" aria-pressed="false" data-i18n="mode.angle">Γωνία</button>
           <button id="mpr-btn" class="mode-btn" type="button" aria-pressed="false">MPR</button>
           <button id="cine-btn" class="mode-btn" type="button" aria-pressed="false">Cine</button>
           <button id="presets-btn" class="mode-btn" type="button">Presets</button>
           <button id="invert-btn" class="mode-btn" type="button" aria-pressed="false">Invert</button>
-          <button id="rotate-btn" class="mode-btn" type="button">Στροφή</button>
+          <button id="rotate-btn" class="mode-btn" type="button" data-i18n="mode.rotate">Στροφή</button>
           <button id="flip-btn" class="mode-btn" type="button">Flip</button>
-          <button id="clear-measure-btn" class="mode-btn" type="button">Καθαρισμός</button>
-          <button id="focus-btn" class="mode-btn" type="button">Πλήρης</button>
+          <button id="clear-measure-btn" class="mode-btn" type="button" data-i18n="mode.clear">Καθαρισμός</button>
+          <button id="lang-btn" class="mode-btn" type="button" data-i18n-aria="lang.switch" data-i18n-title="lang.switch">EN</button>
+          <button id="focus-btn" class="mode-btn" type="button" data-i18n="mode.focus">Πλήρης</button>
         </div>
       </nav>
 
@@ -137,7 +140,7 @@
         <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
           <header class="sheet-head">
             <h2 id="sheet-title"></h2>
-            <button id="sheet-close" class="sheet-close" type="button" aria-label="Κλείσιμο">×</button>
+            <button id="sheet-close" class="sheet-close" type="button" aria-label="Κλείσιμο" data-i18n-aria="sheet.close">×</button>
           </header>
           <div id="sheet-body" class="sheet-body"></div>
         </section>

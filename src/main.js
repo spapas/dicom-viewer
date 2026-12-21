@@ -4,11 +4,11 @@ import { attachGestures, Mode } from './gestures.js';
 import { expandInputs, collectInstances, groupSeries, attachImageIds } from './dicom.js';
 import { CANVAS_SIZE, queueThumbnails } from './thumbs.js';
 import { GLOSSARY, tokenizeTerms } from './glossary.js';
+import { GLOSSARY_EN } from './glossary-en.js';
+import { t, getLang, setLang, applyStaticTranslations } from './i18n.js';
 import { canBuildVolume, loadVolume, createMprView } from './mpr.js';
 
 const TOAST_MS = 2800;
-const UNKNOWN_PATIENT = 'Άγνωστος ασθενής';
-const DEFAULT_SERIES_LABEL = 'Σειρά';
 const THUMB_CONCURRENCY = 2;
 const SLICE_DEBOUNCE_MS = 50;
 const FALLBACK_THUMB_H = 46;
@@ -22,13 +22,41 @@ const MEASURE_COLOR = '#2dd4bf';
 
 // CT window presets (width / level in HU). MR presets are relative to the DICOM default.
 const CT_PRESETS = [
-  { id: 'default', label: 'Αυτόματο (DICOM)', auto: true },
-  { id: 'bone', label: 'Οστά', width: 2000, level: 400 },
-  { id: 'soft', label: 'Μαλακά μόρια', width: 400, level: 40 },
-  { id: 'lung', label: 'Πνεύμονας', width: 1500, level: -600 },
-  { id: 'brain', label: 'Εγκέφαλος', width: 80, level: 40 },
-  { id: 'wide', label: 'Ευρύ', width: 2500, level: 500 },
+  { id: 'default', key: 'preset.default', auto: true },
+  { id: 'bone', key: 'preset.bone', width: 2000, level: 400 },
+  { id: 'soft', key: 'preset.soft', width: 400, level: 40 },
+  { id: 'lung', key: 'preset.lung', width: 1500, level: -600 },
+  { id: 'brain', key: 'preset.brain', width: 80, level: 40 },
+  { id: 'wide', key: 'preset.wide', width: 2500, level: 500 },
 ];
+
+// Greek glossary categories -> English labels.
+const CATEGORY_EN = {
+  'Ακολουθία MR': 'MR sequence',
+  Επίπεδο: 'Plane',
+  Μέθοδος: 'Modality',
+  CT: 'CT',
+  'Υπέρηχος (US)': 'Ultrasound (US)',
+  Ανατομία: 'Anatomy',
+  Παράμετρος: 'Parameter',
+  Γενικά: 'General',
+};
+
+function localizeEntry(entry) {
+  if (getLang() !== 'en') {
+    return entry;
+  }
+  const en = GLOSSARY_EN[entry.keys[0]];
+  if (!en) {
+    return entry;
+  }
+  return {
+    ...entry,
+    title: en.title,
+    text: en.text,
+    category: CATEGORY_EN[entry.category] ?? entry.category,
+  };
+}
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -47,6 +75,7 @@ const els = {
   sheetBackdrop: $('sheet-backdrop'),
   emptyOpenBtn: $('empty-open-btn'),
   emptyFolderBtn: $('empty-folder-btn'),
+  emptyLangBtn: $('empty-lang-btn'),
   seriesPanel: $('series-panel'),
   viewport: $('viewport'),
   measureLayer: $('measure-layer'),
@@ -60,6 +89,7 @@ const els = {
   rotateBtn: $('rotate-btn'),
   flipBtn: $('flip-btn'),
   clearMeasureBtn: $('clear-measure-btn'),
+  langBtn: $('lang-btn'),
   focusBtn: $('focus-btn'),
   patientName: $('patient-name'),
   studyDesc: $('study-desc'),
@@ -270,7 +300,7 @@ function sliceKeyDown(event) {
 }
 
 function setStudyInfo(series) {
-  els.patientName.textContent = series.patientName || UNKNOWN_PATIENT;
+  els.patientName.textContent = series.patientName || t('unknown.patient');
   els.studyDesc.textContent = [
     formatDate(series.studyDate),
     series.studyDescription,
@@ -279,7 +309,7 @@ function setStudyInfo(series) {
     .filter(Boolean)
     .join(' · ');
   renderTermText(els.ovModality, series.modality || '');
-  renderTermText(els.ovSeries, series.description || DEFAULT_SERIES_LABEL);
+  renderTermText(els.ovSeries, series.description || t('default.series'));
 }
 
 /* ---------- Medical glossary (inline terms, hover tip, sheets) ---------- */
@@ -334,18 +364,18 @@ function renderTermText(container, text) {
     button.type = 'button';
     button.className = 'term';
     button.textContent = part.text;
-    button.title = part.entry.title;
+    button.title = localizeEntry(part.entry).title;
     const entry = part.entry;
     button.addEventListener('pointerenter', (event) => {
       if (event.pointerType === 'mouse') {
-        showTermTip(entry, button);
+        showTermTip(localizeEntry(entry), button);
       }
     });
     button.addEventListener('pointerleave', hideTermTip);
     button.addEventListener('click', (event) => {
       event.stopPropagation();
       hideTermTip();
-      openTermSheet(entry);
+      openTermSheet(localizeEntry(entry));
     });
     container.append(button);
   }
@@ -377,12 +407,12 @@ function openTermSheet(entry) {
 
     const keys = document.createElement('p');
     keys.className = 'sheet-keys';
-    keys.textContent = `Γραφές: ${entry.keys.join(' · ')}`;
+    keys.textContent = t('glossary.forms', { keys: entry.keys.join(' · ') });
 
     const all = document.createElement('button');
     all.type = 'button';
     all.className = 'sheet-link';
-    all.textContent = 'Όλοι οι όροι →';
+    all.textContent = t('glossary.all');
     all.addEventListener('click', () => openGlossarySheet(entry.keys[0]));
 
     body.append(category, text, keys, all);
@@ -391,19 +421,20 @@ function openTermSheet(entry) {
 
 function renderGlossaryList(list, query) {
   const needle = foldText(query);
+  const localized = sortedGlossary.map(localizeEntry);
   const titleHas = (entry) => foldText([entry.title, entry.keys.join(' ')].join(' ')).includes(needle);
   // Entries matched by name/abbreviation come before entries that only mention the word in their text.
   const matches = needle
-    ? sortedGlossary
+    ? localized
         .filter((entry) => foldText([entry.title, entry.text, entry.keys.join(' ')].join(' ')).includes(needle))
         .sort((a, b) => Number(titleHas(b)) - Number(titleHas(a)))
-    : sortedGlossary;
+    : localized;
 
   list.replaceChildren();
   if (!matches.length) {
     const empty = document.createElement('p');
     empty.className = 'glossary-empty';
-    empty.textContent = 'Δεν βρέθηκε όρος. Δοκίμασε π.χ. STIR, FSE, T1, HU.';
+    empty.textContent = t('glossary.empty');
     list.append(empty);
     return;
   }
@@ -431,11 +462,11 @@ function renderGlossaryList(list, query) {
 }
 
 function openGlossarySheet(initialQuery = '') {
-  openSheet('Λεξικό ιατρικών όρων', (body) => {
+  openSheet(t('glossary.sheet'), (body) => {
     const search = document.createElement('input');
     search.id = 'glossary-search';
     search.type = 'search';
-    search.placeholder = 'Αναζήτηση: π.χ. STIR, T2, HU, Doppler';
+    search.placeholder = t('glossary.search');
     search.autocomplete = 'off';
     search.value = initialQuery;
 
@@ -506,7 +537,7 @@ function createSeriesCard(series, index) {
 
   const name = document.createElement('div');
   name.className = 'series-name';
-  name.textContent = series.description || DEFAULT_SERIES_LABEL;
+  name.textContent = series.description || t('default.series');
 
   card.title = `${tag} · ${name.textContent} (${series.imageCount})`;
   card.append(canvas, meta, name);
@@ -828,7 +859,7 @@ function showProbeAt(clientX, clientY) {
     return;
   }
   els.probeTip.textContent =
-    result.modality === 'CT' ? `HU ${Math.round(result.value)}` : `Σήμα ${Math.round(result.value)}`;
+    result.modality === 'CT' ? `HU ${Math.round(result.value)}` : t('probe.signal', { value: Math.round(result.value) });
   els.probeTip.hidden = false;
   const tip = els.probeTip.getBoundingClientRect();
   const left = Math.min(Math.max(8, clientX + 14), window.innerWidth - tip.width - 8);
@@ -897,10 +928,10 @@ function getDefaultWindow() {
 function openPresetsSheet() {
   const series = state.seriesList[state.activeSeries];
   if (!series) {
-    showToast('Άνοιξε πρώτα εξέταση');
+    showToast(t('toast.noStudy'));
     return;
   }
-  openSheet('Παράθυρο / Επίπεδο (presets)', (body) => {
+  openSheet(t('presets.sheet'), (body) => {
     const wrap = document.createElement('div');
     wrap.className = 'open-menu';
     const isCt = (series.modality || '').toUpperCase() === 'CT';
@@ -908,9 +939,19 @@ function openPresetsSheet() {
     const options = isCt
       ? CT_PRESETS
       : [
-          { id: 'default', label: 'Αυτόματο (DICOM)', auto: true },
-          { id: 'contrast', label: 'Περισσότερη αντίθεση', width: Math.max(1, fallback.width * 0.65), level: fallback.level },
-          { id: 'soft', label: 'Πιο απαλό', width: Math.max(1, fallback.width * 1.5), level: fallback.level },
+          { id: 'default', key: 'preset.default', auto: true },
+          {
+            id: 'contrast',
+            key: 'preset.contrast',
+            width: Math.max(1, fallback.width * 0.65),
+            level: fallback.level,
+          },
+          {
+            id: 'soft',
+            key: 'preset.softer',
+            width: Math.max(1, fallback.width * 1.5),
+            level: fallback.level,
+          },
         ];
 
     for (const preset of options) {
@@ -918,7 +959,7 @@ function openPresetsSheet() {
       button.type = 'button';
       button.className = 'ghost-btn';
       button.dataset.preset = preset.id;
-      button.textContent = preset.label;
+      button.textContent = t(preset.key);
       button.addEventListener('click', () => {
         if (preset.auto) {
           applyWindow(fallback.width, fallback.level);
@@ -950,7 +991,7 @@ function toggleInvertAction() {
 
 function rotateAction() {
   if (state.mpr) {
-    showToast('Η στροφή είναι διαθέσιμη μόνο σε απλή προβολή');
+    showToast(t('toast.rotateMpr'));
     return;
   }
   viewer.rotate90();
@@ -958,7 +999,7 @@ function rotateAction() {
 
 function flipAction() {
   if (state.mpr) {
-    showToast('Το flip είναι διαθέσιμο μόνο σε απλή προβολή');
+    showToast(t('toast.flipMpr'));
     return;
   }
   viewer.flipHorizontal();
@@ -1002,11 +1043,11 @@ function stopCine() {
 
 function cycleCine() {
   if (state.mpr) {
-    showToast('Το Cine δεν είναι διαθέσιμο σε MPR');
+    showToast(t('toast.cineMpr'));
     return;
   }
   if (state.activeSeries < 0) {
-    showToast('Άνοιξε πρώτα εξέταση');
+    showToast(t('toast.noStudy'));
     return;
   }
   const next = CINE_FPS[(CINE_FPS.indexOf(state.cineFps) + 1) % CINE_FPS.length];
@@ -1020,6 +1061,39 @@ function setFocusMode(on) {
   document.body.classList.toggle('focus-mode', state.focusMode);
   hideTermTip();
   hideProbe();
+}
+
+/* ---------- Language (Greek / English) ---------- */
+
+function updateLangButton() {
+  const greek = getLang() === 'el';
+  els.langBtn.textContent = greek ? 'EN' : 'ΕΛ';
+  els.langBtn.title = t('lang.switch');
+  els.langBtn.setAttribute('aria-label', t('lang.switch'));
+  els.emptyLangBtn.textContent = greek ? 'English' : 'Ελληνικά';
+  els.emptyLangBtn.setAttribute('aria-label', t('lang.switch'));
+}
+
+function applyLanguage() {
+  applyStaticTranslations();
+  updateLangButton();
+  updateCineButton();
+  if (state.activeSeries >= 0) {
+    const series = state.seriesList[state.activeSeries];
+    if (series) {
+      setStudyInfo(series);
+    }
+    renderOverlay();
+  }
+  state.mpr?.refreshLabels?.();
+  if (!els.sheet.hidden) {
+    closeSheet();
+  }
+}
+
+function toggleLanguage() {
+  setLang(getLang() === 'el' ? 'en' : 'el');
+  applyLanguage();
 }
 
 /* ---------- MPR (three-plane volume) ---------- */
@@ -1075,11 +1149,11 @@ function exitMpr(sync = true) {
 function enterMpr() {
   const series = state.seriesList[state.activeSeries];
   if (!series) {
-    showToast('Άνοιξε πρώτα εξέταση');
+    showToast(t('toast.noStudy'));
     return;
   }
   if (!canBuildVolume(series)) {
-    showToast('Το MPR χρειάζεται πολυ-τομική σειρά με ομοιόμορφες τομές');
+    showToast(t('toast.mprNeeds'));
     return;
   }
   stopCine();
@@ -1088,7 +1162,7 @@ function enterMpr() {
     selectMode(Mode.SCROLL);
   }
   const token = ++state.mprToken;
-  showBusy('Προετοιμασία MPR 0%');
+  showBusy(t('busy.mpr', { pct: 0 }));
   state.inverted = viewer.getInvert();
   const initialWindow = viewer.getWindow();
 
@@ -1096,7 +1170,7 @@ function enterMpr() {
     isCancelled: () => token !== state.mprToken,
     onProgress: (done, total) => {
       if (token === state.mprToken) {
-        setBusyText(`Προετοιμασία MPR ${Math.round((done / total) * 100)}%`);
+        setBusyText(t('busy.mpr', { pct: Math.round((done / total) * 100) }));
       }
     },
   })
@@ -1115,6 +1189,7 @@ function enterMpr() {
         window: initialWindow,
         invert: state.inverted,
         getMode: () => state.mode,
+        getObliqueLabel: () => t('mpr.oblique'),
         onCrosshair: () => updateMprOverlays(),
         onWindowChange: () => updateMprOverlays(),
       });
@@ -1129,7 +1204,7 @@ function enterMpr() {
       hideBusy();
       if (String(error?.message) !== 'cancelled') {
         console.error(error);
-        showToast('Αποτυχία δημιουργίας MPR');
+        showToast(t('toast.mprFailed'));
       }
     });
 }
@@ -1168,7 +1243,7 @@ async function selectSeries(index, token = state.loadToken) {
       state.activeSeries = -1;
       state.cards[index]?.card.classList.remove('active');
     }
-    showToast('Αποτυχία φόρτωσης σειράς — πιθανώς μη υποστηριζόμενη συμπίεση');
+    showToast(t('toast.loadSeriesFail'));
   }
 }
 
@@ -1196,7 +1271,7 @@ async function handleFiles(fileList) {
   }
 
   const token = ++state.loadToken;
-  showBusy('Ανάγνωση αρχείων…');
+  showBusy(t('busy.reading'));
 
   try {
     const expanded = await expandInputs(files);
@@ -1207,7 +1282,7 @@ async function handleFiles(fileList) {
     let skipped = expanded.skipped;
     const parsed = await collectInstances(expanded.files, (done, total) => {
       if (token === state.loadToken) {
-        setBusyText(`Ανάγνωση ${done}/${total}`);
+        setBusyText(t('busy.readingN', { done, total }));
       }
     });
     skipped += parsed.skipped;
@@ -1216,7 +1291,7 @@ async function handleFiles(fileList) {
       return;
     }
     if (!parsed.instances.length) {
-      showToast('Δεν βρέθηκαν έγκυρα αρχεία DICOM');
+      showToast(t('toast.noValidDicom'));
       return;
     }
 
@@ -1230,14 +1305,14 @@ async function handleFiles(fileList) {
     }
     buildSeriesPanel();
 
-    setBusyText('Φόρτωση εικόνων…');
+    setBusyText(t('busy.loading'));
     await selectSeries(0, token);
     if (skipped && token === state.loadToken) {
-      showToast(`Παραλείφθηκαν ${skipped} μη-DICOM αρχεία`);
+      showToast(t('toast.skipped', { n: skipped }));
     }
   } catch (error) {
     console.error(error);
-    showToast('Σφάλμα ανάγνωσης αρχείων');
+    showToast(t('toast.readError'));
   } finally {
     if (token === state.loadToken) {
       hideBusy();
@@ -1254,7 +1329,7 @@ async function switchSeries(index) {
     teardownMpr();
   }
   const token = ++state.loadToken;
-  showBusy('Φόρτωση εικόνων…');
+  showBusy(t('busy.loading'));
   try {
     await selectSeries(index, token);
   } finally {
@@ -1299,7 +1374,7 @@ function closeStudy() {
 
 // Open menu from the top-left button: files or folder can be picked again any time.
 function openOpenMenu() {
-  openSheet('Άνοιγμα εξέτασης', (body) => {
+  openSheet(t('open.sheet'), (body) => {
     const wrap = document.createElement('div');
     wrap.className = 'open-menu';
 
@@ -1307,7 +1382,7 @@ function openOpenMenu() {
     files.type = 'button';
     files.id = 'open-files-btn';
     files.className = 'primary-btn';
-    files.textContent = 'Αρχεία ή .zip';
+    files.textContent = t('open.files');
     files.addEventListener('click', () => {
       closeSheet();
       els.fileInput.click();
@@ -1317,7 +1392,7 @@ function openOpenMenu() {
     folder.type = 'button';
     folder.id = 'open-folder-btn';
     folder.className = 'ghost-btn';
-    folder.textContent = 'Φάκελος';
+    folder.textContent = t('open.folder');
     folder.addEventListener('click', () => {
       closeSheet();
       els.folderInput.click();
@@ -1325,8 +1400,7 @@ function openOpenMenu() {
 
     const hint = document.createElement('p');
     hint.className = 'open-hint';
-    hint.textContent =
-      'Ο φάκελος ανοίγει κατευθείαν σε desktop Chrome. Στο κινητό διάλεξε .zip ή πολλά αρχεία μαζί.';
+    hint.textContent = t('open.hint');
 
     wrap.append(files, folder, hint);
     body.append(wrap);
@@ -1345,7 +1419,7 @@ function syncModeButtons() {
 
 function selectMode(mode) {
   if (MEASURE_MODES.includes(mode) && state.mpr) {
-    showToast('Οι μετρήσεις είναι διαθέσιμες μόνο σε απλή προβολή');
+    showToast(t('toast.measureMpr'));
     return;
   }
   state.mode = mode;
@@ -1359,9 +1433,7 @@ function selectMode(mode) {
     state.hoverWorld = null;
     state.gestures?.setEnabled(false);
     renderMeasurements();
-    showToast(
-      mode === 'distance' ? 'Πάτησε 2 σημεία για απόσταση (mm)' : 'Πάτησε 3 σημεία: αρχή, κορυφή, τέλος (μοίρες)',
-    );
+    showToast(mode === 'distance' ? t('toast.distanceHint') : t('toast.angleHint'));
     return;
   }
 
@@ -1419,8 +1491,10 @@ function bindUi() {
   els.flipBtn.addEventListener('click', flipAction);
   els.clearMeasureBtn.addEventListener('click', () => {
     clearMeasurements();
-    showToast('Καθαρίστηκαν οι μετρήσεις');
+    showToast(t('toast.cleared'));
   });
+  els.langBtn.addEventListener('click', toggleLanguage);
+  els.emptyLangBtn.addEventListener('click', toggleLanguage);
   els.focusBtn.addEventListener('click', () => setFocusMode(true));
   els.focusExit.addEventListener('click', () => setFocusMode(false));
 
@@ -1459,12 +1533,15 @@ function bindUi() {
 }
 
 async function boot() {
+  applyStaticTranslations();
+  updateLangButton();
+  updateCineButton();
   bindGlossary();
   try {
     await viewer.initViewer(els.viewport, renderOverlay);
   } catch (error) {
     console.error(error);
-    showToast('Το WebGL δεν είναι διαθέσιμο σε αυτόν τον browser');
+    showToast(t('toast.webgl'));
     return;
   }
   state.gestures = attachGestures(els.viewport, Mode.SCROLL);

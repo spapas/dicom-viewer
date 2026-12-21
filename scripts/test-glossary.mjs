@@ -1,6 +1,7 @@
 // Unit tests for the medical glossary tokenizer + data integrity.
 import assert from 'node:assert/strict';
 import { GLOSSARY, lookupTerm, tokenizeTerms } from '../src/glossary.js';
+import { GLOSSARY_EN } from '../src/glossary-en.js';
 
 function recognized(text) {
   const parts = tokenizeTerms(text);
@@ -46,4 +47,15 @@ for (const entry of GLOSSARY) {
   }
 }
 
-console.log(`glossary tests passed (${GLOSSARY.length} entries, ${seenKeys.size} keys)`);
+// English glossary must cover exactly the same primary keys.
+const enKeys = Object.keys(GLOSSARY_EN);
+assert.deepEqual(
+  enKeys.sort(),
+  GLOSSARY.map((entry) => entry.keys[0]).sort(),
+  'English glossary keys match Greek entries',
+);
+for (const [key, entry] of Object.entries(GLOSSARY_EN)) {
+  assert.ok(entry.title && entry.text, `English entry ${key}`);
+}
+
+console.log(`glossary tests passed (${GLOSSARY.length} entries, ${seenKeys.size} keys, ${enKeys.length} EN translations)`);

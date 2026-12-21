@@ -342,6 +342,29 @@ try {
     assert(sliceInfo.option.includes('AXIAL TEST'), 'thumbnail card shows series description');
     assert(sliceInfo.patient === 'Test Multi Slice', 'PN formatted');
 
+    const mobileLayout = await page.evaluate(() => {
+      const panel = document.getElementById('series-panel').getBoundingClientRect();
+      const viewport = document.getElementById('viewport').getBoundingClientRect();
+      const card = document.querySelector('.series-card').getBoundingClientRect();
+      return {
+        panelTop: panel.top,
+        panelLeft: panel.left,
+        panelW: panel.width,
+        panelH: panel.height,
+        vpBottom: viewport.bottom,
+        cardW: card.width,
+        cardH: card.height,
+      };
+    });
+    console.log('mobile layout:', JSON.stringify(mobileLayout));
+    assert(
+      mobileLayout.panelTop >= mobileLayout.vpBottom - 1 &&
+        mobileLayout.panelH <= 170 &&
+        mobileLayout.panelW > 300 &&
+        mobileLayout.panelLeft === 0,
+      'mobile layout moves thumbnails to a bottom filmstrip',
+    );
+
     // Slider visible on multi-slice series with matching bubble position.
     const sliderInfo = await page.evaluate(() => {
       const slider = document.getElementById('slice-slider');
@@ -358,11 +381,15 @@ try {
       'slice slider shows current position on multi-slice series',
     );
 
-    // Scroll mode drag up -> advances slices (slider bubble follows).
+    // Scroll mode drag up -> advances exactly 10 slices (step size depends on viewport height).
+    const vpBoxNow = await page.locator('#viewport').boundingBox();
+    const dragCx = vpBoxNow.x + vpBoxNow.width / 2;
+    const dragCy = vpBoxNow.y + vpBoxNow.height / 2;
+    const sliceStepPx = Math.max(4, Math.round(vpBoxNow.height / 90));
     await page.locator('.mode-btn[data-mode="scroll"]').click();
-    await page.mouse.move(cx, cy);
+    await page.mouse.move(dragCx, dragCy);
     await page.mouse.down();
-    await page.mouse.move(cx, cy - 80, { steps: 10 });
+    await page.mouse.move(dragCx, dragCy - 10 * sliceStepPx, { steps: 10 });
     await page.mouse.up();
     await page.waitForFunction(
       () =>
@@ -667,6 +694,54 @@ try {
     );
     console.log('ok - folder picked again from top-left menu after closing');
   }
+
+  // --- English UI switch ---
+  await page.locator('#lang-btn').click();
+  await page.waitForTimeout(300);
+  const enState = await page.evaluate(() => ({
+    lang: document.documentElement.lang,
+    langBtn: document.getElementById('lang-btn').textContent,
+    scroll: document.querySelector('.mode-btn[data-mode="scroll"]').textContent,
+    resetTitle: document.getElementById('reset-btn').title,
+    glossaryTitle: document.getElementById('glossary-btn').title,
+  }));
+  assert(
+    enState.lang === 'en' &&
+      enState.scroll === 'Scroll' &&
+      enState.resetTitle === 'Reset view' &&
+      enState.glossaryTitle === 'Medical glossary' &&
+      enState.langBtn === 'ΕΛ',
+    'language switches UI to English',
+  );
+  await page.locator('#ov-modality .term').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  const enTerm = await page.evaluate(() => ({
+    title: document.getElementById('sheet-title').textContent,
+    body: document.getElementById('sheet-body').innerText,
+  }));
+  assert(
+    /CT — Computed Tomography/.test(enTerm.title) && /X-ray images/.test(enTerm.body),
+    'glossary term explanation switches to English',
+  );
+  await page.locator('#sheet-close').click();
+  await page.waitForSelector('#sheet', { state: 'hidden' });
+  await page.locator('#glossary-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  const enGlossary = await page.evaluate(() => ({
+    title: document.getElementById('sheet-title').textContent,
+    placeholder: document.getElementById('glossary-search').placeholder,
+  }));
+  assert(
+    enGlossary.title === 'Medical glossary' && /Search:/.test(enGlossary.placeholder),
+    'glossary sheet shown in English',
+  );
+  await page.locator('#sheet-close').click();
+  await page.locator('#lang-btn').click();
+  await page.waitForTimeout(200);
+  assert(
+    (await page.locator('.mode-btn[data-mode="scroll"]').textContent()) === 'Κύλιση',
+    'language switches back to Greek',
+  );
 
   // --- PWA bits (production build only) ---
   if (!process.env.BASE_URL) {

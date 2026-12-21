@@ -8,8 +8,9 @@
 - Αγνοεί αυτόματα installers/documents μέσα σε CD exports· αφαιρεί διπλότυπα (`SOPInstanceUID`)
 - Κουμπί **κλεισίματος εξέτασης** (✕) για επιστροφή στην αρχική χωρίς refresh· το κουμπί ανοίγματος (πάνω αριστερά) δίνει ξανά επιλογή **αρχείων/zip ή φακέλου**
 - Ομαδοποίηση ανά series, ταξινόμηση τομών με `ImagePositionPatient`/`ImageOrientationPatient` (fallback: `InstanceNumber`, όνομα)
-- Πλαϊνός κατάλογος με **μικρογραφίες** όλων των series (αριστερά) — επιλογή με κλικ/tap
-- **Λεξικό ιατρικών όρων**: αναγνωρισμένες συντομογραφίες στη modality/περιγραφή series (T1, STIR, ME3D, Br64, HU, Doppler κ.λπ.) — hover tip σε desktop, tap για επεξήγηση στο κινητό· κουμπί λεξικού πάνω δεξιά με αναζήτηση (~80 όροι)
+- Πλαϊνός κατάλογος με **μικρογραφίες** όλων των series — αριστερά σε desktop· σε κινητό (≤760px) γίνεται **οριζόντιο filmstrip κάτω από την εικόνα** και το viewport παίρνει όλο το πλάτος
+- **Λεξικό ιατρικών όρων**: αναγνωρισμένες συντομογραφίες στη modality/περιγραφή series (T1, STIR, ME3D, Br64, HU, Doppler κ.λπ.) — hover tip σε desktop, tap για επεξήγηση στο κινητό· κουμπί λεξικού πάνω δεξιά με αναζήτηση (~80 όροι, στα ελληνικά και αγγλικά)
+- **Δύο γλώσσες (EL / EN)**: κουμπί `EN`/`ΕΛ` στο toolbar ή «English» στην αρχική οθόνη· αλλάζει όλο το UI, τα presets, τα μηνύματα και το λεξικό (αποθηκεύεται στο `localStorage`)
 - Πολλαπλές εξετάσεις μαζί: ομαδοποίηση με ημερομηνία, νεότερη πρώτη
 - Πολυ-πλαίσια (multi-frame) και πολυ-τομικές σειρές
 - Συμπιεσμένα transfer syntaxes μέσω Cornerstone codecs (JPEG Lossless, JPEG-LS, JPEG 2000, JPEG XL, RLE, HTJ2K)
@@ -59,7 +60,9 @@ src/
   viewer.js    Cornerstone3D: rendering engine, stack viewport, camera/W-L/zoom/pan
   gestures.js  Pointer/pinch/wheel χειρισμοί -> viewer
   thumbs.js    Μικρογραφίες series (off-main queue + canvas, grayscale/color)
-  glossary.js  Λεξικό όρων MR/CT/US + tokenizer για inline όρους
+  glossary.js  Λεξικό όρων MR/CT/US (ελληνικά) + tokenizer για inline όρους
+  glossary-en.js Αγγλικές επεξηγήσεις λεξικού (ίδια keys)
+  i18n.js      Μεταφράσεις UI (el/en) + data-i18n helpers
   mpr.js       Φόρτωση όγκου από slices + 3 επίπεδα MPR (crosshair, W/L, invert)
   main.js      UI, thumbnails, λεξικό, μετρήσεις, presets, cine, focus, MPR ενσωμάτωση
 scripts/

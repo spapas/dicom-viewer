@@ -74,15 +74,14 @@ function seriesGeometry(series) {
 function anatomyLabel(normal) {
   const [x, y, z] = normal.map(Math.abs);
   const len = Math.hypot(x, y, z) || 1;
-  const dominant = Math.max(x, y, z);
-  const oblique = dominant / len < 0.9 ? ' λοξή' : '';
+  const oblique = Math.max(x, y, z) / len < 0.9;
   if (x >= y && x >= z) {
-    return `SAG${oblique}`;
+    return { short: 'SAG', oblique };
   }
   if (y >= x && y >= z) {
-    return `COR${oblique}`;
+    return { short: 'COR', oblique };
   }
-  return `AX${oblique}`;
+  return { short: 'AX', oblique };
 }
 
 // Load every slice and copy pixel data (already modality-scaled) into one typed volume.
@@ -139,7 +138,16 @@ export async function loadVolume(series, { onProgress, isCancelled } = {}) {
 }
 
 // Interactive three-plane view with synchronized crosshair, W/L and invert.
-export function createMprView({ root, volume, window: initialWindow, invert = false, getMode, onCrosshair, onWindowChange }) {
+export function createMprView({
+  root,
+  volume,
+  window: initialWindow,
+  invert = false,
+  getMode,
+  getObliqueLabel,
+  onCrosshair,
+  onWindowChange,
+}) {
   const cells = {};
   const scratch = {};
   const imageBuffers = {};
@@ -316,7 +324,8 @@ export function createMprView({ root, volume, window: initialWindow, invert = fa
       coronal: [crosshair.y + 1, volume.rows],
       sagittal: [crosshair.x + 1, volume.cols],
     };
-    label.textContent = `${labels[plane]} · ${counts[plane][0]}/${counts[plane][1]}`;
+    const oblique = labels[plane].oblique ? ` ${getObliqueLabel?.() ?? 'oblique'}` : '';
+    label.textContent = `${labels[plane].short}${oblique} · ${counts[plane][0]}/${counts[plane][1]}`;
   }
 
   function redraw(dirty) {
@@ -485,6 +494,7 @@ export function createMprView({ root, volume, window: initialWindow, invert = fa
     },
     getCrosshair: () => ({ ...crosshair }),
     getVolumeInfo: () => ({ slices: volume.slices, rows: volume.rows, cols: volume.cols }),
+    refreshLabels: () => redraw({}),
     destroy() {
       observer.disconnect();
       for (const [target, type, fn, options] of listeners) {

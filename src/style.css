@@ -14,6 +14,7 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --toolbar-h: 58px;
   --panel-w: 96px;
+  --series-strip-h: 0px;
 }
 
 * {
@@ -227,7 +228,7 @@ body:not(.has-study) #series-panel {
   position: absolute;
   top: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--series-strip-h);
   left: var(--panel-w);
   touch-action: none;
   user-select: none;
@@ -284,12 +285,12 @@ body:not(.has-study) #series-panel {
 }
 
 #overlay-bl {
-  bottom: 8px;
+  bottom: calc(8px + var(--series-strip-h));
   left: calc(var(--panel-w) + 10px);
 }
 
 #overlay-br {
-  bottom: 8px;
+  bottom: calc(8px + var(--series-strip-h));
   right: 10px;
 }
 
@@ -299,7 +300,7 @@ body:not(.has-study) #series-panel {
   --thumb-h: 46px;
   position: absolute;
   top: 46px;
-  bottom: 50px;
+  bottom: calc(50px + var(--series-strip-h));
   right: 2px;
   z-index: 4;
   width: 44px;
@@ -694,6 +695,18 @@ body.has-study #empty-state {
   font-size: 0.75rem;
 }
 
+.lang-link {
+  margin-top: 2px;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .empty-actions {
   display: flex;
   flex-wrap: wrap;
@@ -768,7 +781,7 @@ body.has-study #empty-state {
 #toast {
   position: absolute;
   left: calc(50% + var(--panel-w) / 2);
-  bottom: 14px;
+  bottom: calc(14px + var(--series-strip-h));
   z-index: 25;
   max-width: calc(100% - 32px);
   padding: 10px 14px;
@@ -842,7 +855,7 @@ body.has-study #empty-state {
   position: absolute;
   top: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--series-strip-h);
   left: var(--panel-w);
   z-index: 2;
   overflow: visible;
@@ -878,7 +891,7 @@ body:not(.has-study) .measure-layer {
   position: absolute;
   top: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--series-strip-h);
   left: var(--panel-w);
   z-index: 1;
   display: grid;
@@ -963,6 +976,7 @@ body.mpr-mode #overlay-bl {
 
 body.focus-mode {
   --panel-w: 0px;
+  --series-strip-h: 0px;
 }
 
 body.focus-mode #topbar,
@@ -995,12 +1009,90 @@ body.focus-mode .slice-slider {
 }
 
 @media (max-width: 360px) {
-  :root {
-    --panel-w: 86px;
-  }
-
   .mode-btn {
     font-size: 0.74rem;
     padding: 0 9px;
+  }
+}
+
+/* ---------- Phones: series thumbnails become a bottom filmstrip ---------- */
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 520px) {
+  :root {
+    --panel-w: 0px;
+  }
+
+  body.has-study:not(.focus-mode) {
+    --series-strip-h: 140px;
+  }
+
+  #series-panel {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 6px;
+    width: auto;
+    height: var(--series-strip-h);
+    padding: 6px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    touch-action: pan-x;
+    -webkit-overflow-scrolling: touch;
+    border-top: 1px solid var(--line);
+    border-right: none;
+  }
+
+  body:not(.has-study) #series-panel {
+    display: none;
+  }
+
+  .series-date {
+    position: static;
+    flex: 0 0 auto;
+    align-self: center;
+    margin: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--chrome-2);
+    white-space: nowrap;
+  }
+
+  .series-card {
+    flex: 0 0 auto;
+    width: 86px;
+    margin: 0;
+    padding: 3px;
+    scroll-margin-top: 0;
+    scroll-margin-left: 12px;
+  }
+
+  .series-thumb {
+    width: 100%;
+    border-radius: 5px;
+  }
+
+  .series-meta {
+    margin-top: 2px;
+    font-size: 0.6rem;
+  }
+
+  .series-name {
+    margin-top: 1px;
+    font-size: 0.6rem;
+    line-height: 1.12;
+  }
+
+  #overlay-tl {
+    left: 10px;
+    max-width: 62%;
+  }
+
+  body.mpr-mode #overlay-bl {
+    left: 10px;
   }
 }
