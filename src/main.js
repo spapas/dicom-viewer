@@ -4,6 +4,7 @@ import { attachGestures, Mode } from './gestures.js';
 import { expandInputs, collectInstances, groupSeries, attachImageIds } from './dicom.js';
 import { CANVAS_SIZE, queueThumbnails } from './thumbs.js';
 import { GLOSSARY, tokenizeTerms } from './glossary.js';
+import { canBuildVolume, loadVolume, createMprView } from './mpr.js';
 
 const TOAST_MS = 2800;
 const UNKNOWN_PATIENT = 'Άγνωστος ασθενής';
@@ -11,6 +12,23 @@ const DEFAULT_SERIES_LABEL = 'Σειρά';
 const THUMB_CONCURRENCY = 2;
 const SLICE_DEBOUNCE_MS = 50;
 const FALLBACK_THUMB_H = 46;
+const MEASURE_MODES = ['distance', 'angle'];
+const CINE_FPS = [0, 8, 15];
+const PROBE_HOLD_MS = 550;
+const PROBE_HIDE_MS = 4000;
+const PROBE_MOVE_TOLERANCE = 8;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MEASURE_COLOR = '#2dd4bf';
+
+// CT window presets (width / level in HU). MR presets are relative to the DICOM default.
+const CT_PRESETS = [
+  { id: 'default', label: 'Αυτόματο (DICOM)', auto: true },
+  { id: 'bone', label: 'Οστά', width: 2000, level: 400 },
+  { id: 'soft', label: 'Μαλακά μόρια', width: 400, level: 40 },
+  { id: 'lung', label: 'Πνεύμονας', width: 1500, level: -600 },
+  { id: 'brain', label: 'Εγκέφαλος', width: 80, level: 40 },
+  { id: 'wide', label: 'Ευρύ', width: 2500, level: 500 },
+];
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -21,6 +39,7 @@ const els = {
   resetBtn: $('reset-btn'),
   closeBtn: $('close-btn'),
   termTip: $('term-tip'),
+  probeTip: $('probe-tip'),
   sheet: $('sheet'),
   sheetTitle: $('sheet-title'),
   sheetBody: $('sheet-body'),
@@ -30,6 +49,18 @@ const els = {
   emptyFolderBtn: $('empty-folder-btn'),
   seriesPanel: $('series-panel'),
   viewport: $('viewport'),
+  measureLayer: $('measure-layer'),
+  mprView: $('mpr-view'),
+  focusExit: $('focus-exit'),
+  toolbarScroll: $('toolbar-scroll'),
+  mprBtn: $('mpr-btn'),
+  cineBtn: $('cine-btn'),
+  presetsBtn: $('presets-btn'),
+  invertBtn: $('invert-btn'),
+  rotateBtn: $('rotate-btn'),
+  flipBtn: $('flip-btn'),
+  clearMeasureBtn: $('clear-measure-btn'),
+  focusBtn: $('focus-btn'),
   patientName: $('patient-name'),
   studyDesc: $('study-desc'),
   ovModality: $('ov-modality'),
@@ -56,6 +87,19 @@ const state = {
   sliceDragId: null,
   slicePending: null,
   sliceTimer: null,
+  mode: Mode.SCROLL,
+  measureMode: null,
+  measurements: [],
+  pendingMeasure: { imageId: '', points: [] },
+  hoverWorld: null,
+  mpr: null,
+  mprToken: 0,
+  mprDefaultWindow: null,
+  inverted: false,
+  cineFps: 0,
+  cineTimer: null,
+  focusMode: false,
+  probe: { start: null, holdTimer: null, hideTimer: null, imageId: '' },
 };
 
 /* ---------- Overlay + status ---------- */
@@ -72,6 +116,10 @@ function renderOverlay() {
   if (state.activeSeries < 0) {
     return;
   }
+  if (state.mpr) {
+    updateMprOverlays();
+    return;
+  }
   const view = viewer.getState();
   els.counter.textContent = view.total ? `${view.index + 1} / ${view.total}` : '0 / 0';
   els.windowInfo.textContent = `W ${Math.round(view.width)}  L ${Math.round(view.level)}`;
@@ -81,6 +129,11 @@ function renderOverlay() {
   if (state.sliceDragId === null) {
     updateSliceSlider(view.index + 1, view.total);
   }
+
+  if (!els.probeTip.hidden && state.probe.imageId !== viewer.getCurrentImageId()) {
+    hideProbe();
+  }
+  renderMeasurements();
 }
 
 /* ---------- Right-side slice scrubber ---------- */
@@ -149,7 +202,7 @@ function previewSlice(zeroBased, total) {
 
 function slicePointerDown(event) {
   const total = Number(els.sliceSlider.dataset.total || 0);
-  if (total <= 1 || (event.pointerType === 'mouse' && event.button !== 0)) {
+  if (state.mpr || total <= 1 || (event.pointerType === 'mouse' && event.button !== 0)) {
     return;
   }
   event.preventDefault();
@@ -409,6 +462,8 @@ function bindGlossary() {
     }
     if (!els.sheet.hidden) {
       closeSheet();
+    } else if (state.focusMode) {
+      setFocusMode(false);
     } else {
       hideTermTip();
     }
@@ -523,6 +578,562 @@ function showToast(text) {
   state.toastTimer = setTimeout(() => els.toast.classList.remove('show'), TOAST_MS);
 }
 
+/* ---------- Measurements (distance / angle) ---------- */
+
+function svgEl(name, attrs) {
+  const el = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attrs)) {
+    el.setAttribute(key, String(value));
+  }
+  return el;
+}
+
+function addSvgLine(svg, a, b, dashed = false) {
+  svg.append(
+    svgEl('line', {
+      x1: a[0],
+      y1: a[1],
+      x2: b[0],
+      y2: b[1],
+      stroke: 'rgba(0,0,0,0.55)',
+      'stroke-width': 4,
+      'stroke-linecap': 'round',
+    }),
+  );
+  const attrs = {
+    x1: a[0],
+    y1: a[1],
+    x2: b[0],
+    y2: b[1],
+    stroke: MEASURE_COLOR,
+    'stroke-width': 2,
+    'stroke-linecap': 'round',
+  };
+  if (dashed) {
+    attrs['stroke-dasharray'] = '5 4';
+  }
+  svg.append(svgEl('line', attrs));
+}
+
+function addSvgDot(svg, point, hollow = false) {
+  svg.append(
+    svgEl('circle', {
+      cx: point[0],
+      cy: point[1],
+      r: 4.5,
+      fill: hollow ? 'rgba(11,17,24,0.9)' : MEASURE_COLOR,
+      stroke: hollow ? MEASURE_COLOR : '#000',
+      'stroke-width': 1.4,
+    }),
+  );
+}
+
+function addSvgLabel(svg, x, y, text) {
+  const width = Math.max(44, text.length * 6.8 + 12);
+  const viewW = els.viewport.clientWidth || 300;
+  const lx = Math.min(Math.max(4, x - width / 2), Math.max(4, viewW - width - 4));
+  const ly = Math.max(4, y - 26);
+  svg.append(
+    svgEl('rect', {
+      x: lx,
+      y: ly,
+      width,
+      height: 19,
+      rx: 5,
+      fill: 'rgba(11,17,24,0.88)',
+      stroke: 'rgba(45,212,191,0.6)',
+      'stroke-width': 1,
+    }),
+  );
+  const label = svgEl('text', {
+    x: lx + width / 2,
+    y: ly + 13.5,
+    fill: '#e6edf5',
+    'font-size': 11.5,
+    'font-weight': 600,
+    'text-anchor': 'middle',
+    'font-family': 'system-ui, sans-serif',
+  });
+  label.textContent = text;
+  svg.append(label);
+}
+
+function vectorDistance(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function measureText(type, points) {
+  if (type === 'distance') {
+    return `${vectorDistance(points[0], points[1]).toFixed(1)} mm`;
+  }
+  const vertex = points[1];
+  const v1 = points[0].map((v, i) => v - vertex[i]);
+  const v2 = points[2].map((v, i) => v - vertex[i]);
+  const dot = v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
+  const n1 = Math.hypot(...v1);
+  const n2 = Math.hypot(...v2);
+  const cos = n1 && n2 ? Math.min(1, Math.max(-1, dot / (n1 * n2))) : 0;
+  return `${Math.round((Math.acos(cos) * 180) / Math.PI)}°`;
+}
+
+function renderMeasurements() {
+  const svg = els.measureLayer;
+  const width = els.viewport.clientWidth;
+  const height = els.viewport.clientHeight;
+  if (width && height) {
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  }
+  svg.replaceChildren();
+  if (state.mpr || state.activeSeries < 0) {
+    return;
+  }
+  const imageId = viewer.getCurrentImageId();
+  if (!imageId) {
+    return;
+  }
+
+  for (const measurement of state.measurements) {
+    if (measurement.imageId !== imageId) {
+      continue;
+    }
+    const pts = measurement.points.map((world) => viewer.worldToViewport(world));
+    if (pts.some((p) => !p || !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) {
+      continue;
+    }
+    if (measurement.type === 'distance') {
+      addSvgLine(svg, pts[0], pts[1]);
+      addSvgDot(svg, pts[0]);
+      addSvgDot(svg, pts[1]);
+      addSvgLabel(svg, (pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2, measurement.text);
+      continue;
+    }
+
+    addSvgLine(svg, pts[1], pts[0]);
+    addSvgLine(svg, pts[1], pts[2]);
+    const radius = 16;
+    const a1 = Math.atan2(pts[0][1] - pts[1][1], pts[0][0] - pts[1][0]);
+    const a2 = Math.atan2(pts[2][1] - pts[1][1], pts[2][0] - pts[1][0]);
+    let delta = a2 - a1;
+    while (delta > Math.PI) {
+      delta -= 2 * Math.PI;
+    }
+    while (delta < -Math.PI) {
+      delta += 2 * Math.PI;
+    }
+    const start = [pts[1][0] + Math.cos(a1) * radius, pts[1][1] + Math.sin(a1) * radius];
+    const end = [pts[1][0] + Math.cos(a1 + delta) * radius, pts[1][1] + Math.sin(a1 + delta) * radius];
+    svg.append(
+      svgEl('path', {
+        d: `M ${start[0]} ${start[1]} A ${radius} ${radius} 0 0 ${delta > 0 ? 1 : 0} ${end[0]} ${end[1]}`,
+        fill: 'none',
+        stroke: MEASURE_COLOR,
+        'stroke-width': 1.6,
+      }),
+    );
+    for (const point of pts) {
+      addSvgDot(svg, point);
+    }
+    addSvgLabel(svg, pts[1][0], pts[1][1] - 8, measurement.text);
+  }
+
+  // Pending points + live preview (mouse) for the current slice.
+  const pending = state.pendingMeasure;
+  if (pending.imageId === imageId && pending.points.length) {
+    const ppts = pending.points.map((world) => viewer.worldToViewport(world)).filter(Boolean);
+    for (let i = 1; i < ppts.length; i++) {
+      addSvgLine(svg, ppts[i - 1], ppts[i], true);
+    }
+    for (const point of ppts) {
+      addSvgDot(svg, point, true);
+    }
+    const last = ppts[ppts.length - 1];
+    const hover = state.hoverWorld ? viewer.worldToViewport(state.hoverWorld) : null;
+    if (last && hover) {
+      addSvgLine(svg, last, hover, true);
+    }
+  }
+}
+
+function clearMeasurements() {
+  state.measurements = [];
+  state.pendingMeasure = { imageId: '', points: [] };
+  state.hoverWorld = null;
+  renderMeasurements();
+}
+
+function onMeasurePointerDown(event) {
+  if (!state.measureMode || state.mpr) {
+    return;
+  }
+  if (event.pointerType === 'mouse' && event.button !== 0) {
+    return;
+  }
+  event.preventDefault();
+  hideProbe();
+  const world = viewer.clientToWorld(event.clientX, event.clientY);
+  const imageId = viewer.getCurrentImageId();
+  if (!world || !imageId) {
+    return;
+  }
+  if (state.pendingMeasure.imageId !== imageId) {
+    state.pendingMeasure = { imageId, points: [] };
+  }
+  state.pendingMeasure.points.push(world);
+  const needed = state.measureMode === 'distance' ? 2 : 3;
+  if (state.pendingMeasure.points.length >= needed) {
+    const points = state.pendingMeasure.points;
+    state.measurements.push({
+      type: state.measureMode,
+      imageId,
+      points,
+      text: measureText(state.measureMode, points),
+    });
+    state.pendingMeasure = { imageId, points: [] };
+  }
+  state.hoverWorld = null;
+  renderMeasurements();
+}
+
+function onMeasurePointerMove(event) {
+  if (!state.measureMode || state.mpr || !state.pendingMeasure.points.length) {
+    return;
+  }
+  const world = viewer.clientToWorld(event.clientX, event.clientY);
+  if (world) {
+    state.hoverWorld = world;
+    renderMeasurements();
+  }
+}
+
+/* ---------- HU / signal probe (long press) ---------- */
+
+function hideProbe() {
+  els.probeTip.hidden = true;
+  clearTimeout(state.probe.hideTimer);
+  state.probe.hideTimer = null;
+}
+
+function cancelProbeHold() {
+  clearTimeout(state.probe.holdTimer);
+  state.probe.holdTimer = null;
+  state.probe.start = null;
+}
+
+function showProbeAt(clientX, clientY) {
+  if (state.mpr || state.measureMode) {
+    return;
+  }
+  const result = viewer.probe(clientX, clientY);
+  if (!result) {
+    return;
+  }
+  els.probeTip.textContent =
+    result.modality === 'CT' ? `HU ${Math.round(result.value)}` : `Σήμα ${Math.round(result.value)}`;
+  els.probeTip.hidden = false;
+  const tip = els.probeTip.getBoundingClientRect();
+  const left = Math.min(Math.max(8, clientX + 14), window.innerWidth - tip.width - 8);
+  const top = Math.min(Math.max(8, clientY - tip.height - 12), window.innerHeight - tip.height - 8);
+  els.probeTip.style.left = `${Math.round(left)}px`;
+  els.probeTip.style.top = `${Math.round(top)}px`;
+  state.probe.imageId = viewer.getCurrentImageId();
+  clearTimeout(state.probe.hideTimer);
+  state.probe.hideTimer = setTimeout(hideProbe, PROBE_HIDE_MS);
+}
+
+function onProbePointerDown(event) {
+  if (state.mpr || state.measureMode) {
+    return;
+  }
+  hideProbe();
+  if (event.pointerType === 'mouse' && event.button !== 0) {
+    return;
+  }
+  state.probe.start = { x: event.clientX, y: event.clientY, id: event.pointerId };
+  clearTimeout(state.probe.holdTimer);
+  state.probe.holdTimer = setTimeout(() => {
+    state.probe.holdTimer = null;
+    if (!state.probe.start || state.mpr || state.measureMode) {
+      return;
+    }
+    showProbeAt(state.probe.start.x, state.probe.start.y);
+  }, PROBE_HOLD_MS);
+}
+
+function onProbePointerMove(event) {
+  const start = state.probe.start;
+  if (!start || start.id !== event.pointerId) {
+    return;
+  }
+  if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > PROBE_MOVE_TOLERANCE) {
+    cancelProbeHold();
+  }
+}
+
+function onProbePointerUp(event) {
+  if (state.probe.start && state.probe.start.id === event.pointerId) {
+    cancelProbeHold();
+  }
+}
+
+/* ---------- Window presets, invert, rotate, flip ---------- */
+
+function applyWindow(width, level) {
+  if (state.mpr) {
+    state.mpr.setWindow(width, level);
+    updateMprOverlays();
+    return;
+  }
+  viewer.setWindow(width, level);
+}
+
+function getDefaultWindow() {
+  const series = state.seriesList[state.activeSeries];
+  if (state.mpr) {
+    return state.mprDefaultWindow ?? state.mpr?.getWindow() ?? { width: 400, level: 40 };
+  }
+  return series?._defaultWindow ?? viewer.getWindow();
+}
+
+function openPresetsSheet() {
+  const series = state.seriesList[state.activeSeries];
+  if (!series) {
+    showToast('Άνοιξε πρώτα εξέταση');
+    return;
+  }
+  openSheet('Παράθυρο / Επίπεδο (presets)', (body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+    const isCt = (series.modality || '').toUpperCase() === 'CT';
+    const fallback = getDefaultWindow();
+    const options = isCt
+      ? CT_PRESETS
+      : [
+          { id: 'default', label: 'Αυτόματο (DICOM)', auto: true },
+          { id: 'contrast', label: 'Περισσότερη αντίθεση', width: Math.max(1, fallback.width * 0.65), level: fallback.level },
+          { id: 'soft', label: 'Πιο απαλό', width: Math.max(1, fallback.width * 1.5), level: fallback.level },
+        ];
+
+    for (const preset of options) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost-btn';
+      button.dataset.preset = preset.id;
+      button.textContent = preset.label;
+      button.addEventListener('click', () => {
+        if (preset.auto) {
+          applyWindow(fallback.width, fallback.level);
+        } else {
+          applyWindow(preset.width, preset.level);
+        }
+        closeSheet();
+      });
+      wrap.append(button);
+    }
+    body.append(wrap);
+  });
+}
+
+function syncInvertButton() {
+  els.invertBtn.classList.toggle('active', state.inverted);
+  els.invertBtn.setAttribute('aria-pressed', String(state.inverted));
+}
+
+function toggleInvertAction() {
+  if (state.mpr) {
+    state.inverted = !state.mpr.getInvert();
+    state.mpr.setInvert(state.inverted);
+  } else {
+    state.inverted = viewer.toggleInvert();
+  }
+  syncInvertButton();
+}
+
+function rotateAction() {
+  if (state.mpr) {
+    showToast('Η στροφή είναι διαθέσιμη μόνο σε απλή προβολή');
+    return;
+  }
+  viewer.rotate90();
+}
+
+function flipAction() {
+  if (state.mpr) {
+    showToast('Το flip είναι διαθέσιμο μόνο σε απλή προβολή');
+    return;
+  }
+  viewer.flipHorizontal();
+}
+
+/* ---------- Cine autoplay ---------- */
+
+function updateCineButton() {
+  const fps = state.cineFps;
+  els.cineBtn.textContent = fps ? `Cine ${fps}` : 'Cine';
+  els.cineBtn.classList.toggle('active', fps > 0);
+  els.cineBtn.setAttribute('aria-pressed', String(fps > 0));
+}
+
+function setCine(fps) {
+  clearInterval(state.cineTimer);
+  state.cineTimer = null;
+  state.cineFps = fps;
+  updateCineButton();
+  if (!fps) {
+    return;
+  }
+  state.cineTimer = setInterval(() => {
+    if (state.activeSeries < 0 || state.mpr) {
+      setCine(0);
+      return;
+    }
+    const view = viewer.getState();
+    if (view.total <= 1) {
+      return;
+    }
+    viewer.setSlice(view.index >= view.total - 1 ? 0 : view.index + 1);
+  }, Math.round(1000 / fps));
+}
+
+function stopCine() {
+  if (state.cineFps) {
+    setCine(0);
+  }
+}
+
+function cycleCine() {
+  if (state.mpr) {
+    showToast('Το Cine δεν είναι διαθέσιμο σε MPR');
+    return;
+  }
+  if (state.activeSeries < 0) {
+    showToast('Άνοιξε πρώτα εξέταση');
+    return;
+  }
+  const next = CINE_FPS[(CINE_FPS.indexOf(state.cineFps) + 1) % CINE_FPS.length];
+  setCine(next);
+}
+
+/* ---------- Focus mode (full-screen image) ---------- */
+
+function setFocusMode(on) {
+  state.focusMode = Boolean(on);
+  document.body.classList.toggle('focus-mode', state.focusMode);
+  hideTermTip();
+  hideProbe();
+}
+
+/* ---------- MPR (three-plane volume) ---------- */
+
+function updateMprOverlays() {
+  if (!state.mpr) {
+    return;
+  }
+  const cross = state.mpr.getCrosshair();
+  const info = state.mpr.getVolumeInfo();
+  const win = state.mpr.getWindow();
+  els.counter.textContent = `${cross.z + 1} / ${info.slices}`;
+  els.windowInfo.textContent = `W ${Math.round(win.width)}  L ${Math.round(win.level)}`;
+  els.zoomInfo.textContent = 'MPR';
+}
+
+function teardownMpr() {
+  state.mprToken++;
+  if (!state.mpr) {
+    document.body.classList.remove('mpr-mode');
+    els.mprView.hidden = true;
+    els.mprBtn.classList.remove('active');
+    els.mprBtn.setAttribute('aria-pressed', 'false');
+    return;
+  }
+  const mpr = state.mpr;
+  state.mpr = null;
+  const win = mpr.getWindow();
+  const cross = mpr.getCrosshair();
+  const invert = mpr.getInvert();
+  mpr.destroy();
+  els.mprView.hidden = true;
+  document.body.classList.remove('mpr-mode');
+  els.mprBtn.classList.remove('active');
+  els.mprBtn.setAttribute('aria-pressed', 'false');
+  state.gestures?.setEnabled(true);
+  return { win, cross, invert };
+}
+
+function exitMpr(sync = true) {
+  const snapshot = teardownMpr();
+  if (sync && snapshot && state.activeSeries >= 0) {
+    viewer.setWindow(snapshot.win.width, snapshot.win.level);
+    viewer.setInvert(snapshot.invert);
+    state.inverted = snapshot.invert;
+    syncInvertButton();
+    viewer.setSlice(snapshot.cross.z);
+  }
+  hideBusy();
+  renderOverlay();
+}
+
+function enterMpr() {
+  const series = state.seriesList[state.activeSeries];
+  if (!series) {
+    showToast('Άνοιξε πρώτα εξέταση');
+    return;
+  }
+  if (!canBuildVolume(series)) {
+    showToast('Το MPR χρειάζεται πολυ-τομική σειρά με ομοιόμορφες τομές');
+    return;
+  }
+  stopCine();
+  hideProbe();
+  if (state.measureMode) {
+    selectMode(Mode.SCROLL);
+  }
+  const token = ++state.mprToken;
+  showBusy('Προετοιμασία MPR 0%');
+  state.inverted = viewer.getInvert();
+  const initialWindow = viewer.getWindow();
+
+  loadVolume(series, {
+    isCancelled: () => token !== state.mprToken,
+    onProgress: (done, total) => {
+      if (token === state.mprToken) {
+        setBusyText(`Προετοιμασία MPR ${Math.round((done / total) * 100)}%`);
+      }
+    },
+  })
+    .then((volume) => {
+      if (token !== state.mprToken) {
+        return;
+      }
+      state.mprDefaultWindow = series._defaultWindow ? { ...series._defaultWindow } : { ...initialWindow };
+      els.mprView.hidden = false;
+      document.body.classList.add('mpr-mode');
+      els.mprBtn.classList.add('active');
+      els.mprBtn.setAttribute('aria-pressed', 'true');
+      state.mpr = createMprView({
+        root: els.mprView,
+        volume,
+        window: initialWindow,
+        invert: state.inverted,
+        getMode: () => state.mode,
+        onCrosshair: () => updateMprOverlays(),
+        onWindowChange: () => updateMprOverlays(),
+      });
+      state.gestures?.setEnabled(false);
+      hideBusy();
+      updateMprOverlays();
+    })
+    .catch((error) => {
+      if (token !== state.mprToken) {
+        return;
+      }
+      hideBusy();
+      if (String(error?.message) !== 'cancelled') {
+        console.error(error);
+        showToast('Αποτυχία δημιουργίας MPR');
+      }
+    });
+}
+
 /* ---------- Series loading ---------- */
 
 async function selectSeries(index, token = state.loadToken) {
@@ -534,12 +1145,18 @@ async function selectSeries(index, token = state.loadToken) {
   state.activeSeries = index;
   markActiveCard(index);
   setStudyInfo(series);
+  state.pendingMeasure = { imageId: '', points: [] };
+  state.hoverWorld = null;
 
   try {
     await viewer.showSeries(series.imageIds);
     if (token !== state.loadToken) {
       return;
     }
+    series._defaultWindow = viewer.getWindow();
+    state.inverted = viewer.getInvert();
+    syncInvertButton();
+    state.gestures?.setEnabled(!state.measureMode && !state.mpr);
     document.body.classList.add('has-study');
     if (!state.thumbJob) {
       startThumbnails();
@@ -553,6 +1170,23 @@ async function selectSeries(index, token = state.loadToken) {
     }
     showToast('Αποτυχία φόρτωσης σειράς — πιθανώς μη υποστηριζόμενη συμπίεση');
   }
+}
+
+function resetInteraction() {
+  stopCine();
+  teardownMpr();
+  state.measureMode = null;
+  state.measurements = [];
+  state.pendingMeasure = { imageId: '', points: [] };
+  state.hoverWorld = null;
+  state.mode = Mode.SCROLL;
+  syncModeButtons();
+  hideProbe();
+  cancelProbeHold();
+  els.measureLayer.replaceChildren();
+  state.gestures?.setMode(Mode.SCROLL);
+  state.gestures?.setEnabled(true);
+  setFocusMode(false);
 }
 
 async function handleFiles(fileList) {
@@ -588,6 +1222,7 @@ async function handleFiles(fileList) {
 
     // Fresh slate: release old pixel/dataset caches, then register new files.
     state.activeSeries = -1;
+    resetInteraction();
     viewer.purgeStudy();
     state.seriesList = groupSeries(parsed.instances);
     for (const series of state.seriesList) {
@@ -614,6 +1249,10 @@ async function switchSeries(index) {
   if (index === state.activeSeries && document.body.classList.contains('has-study')) {
     return;
   }
+  stopCine();
+  if (state.mpr || document.body.classList.contains('mpr-mode')) {
+    teardownMpr();
+  }
   const token = ++state.loadToken;
   showBusy('Φόρτωση εικόνων…');
   try {
@@ -633,6 +1272,7 @@ function closeStudy() {
   state.activeSeries = -1;
   state.seriesList = [];
   state.cards = [];
+  resetInteraction();
   viewer.purgeStudy();
 
   document.body.classList.remove('has-study');
@@ -693,15 +1333,44 @@ function openOpenMenu() {
   });
 }
 
-/* ---------- Controls ---------- */
+/* ---------- Toolbar / mode controls ---------- */
 
-function setMode(mode) {
-  state.gestures?.setMode(mode);
-  for (const button of document.querySelectorAll('.mode-btn')) {
-    const active = button.dataset.mode === mode;
+function syncModeButtons() {
+  for (const button of document.querySelectorAll('.mode-btn[data-mode]')) {
+    const active = button.dataset.mode === state.mode;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   }
+}
+
+function selectMode(mode) {
+  if (MEASURE_MODES.includes(mode) && state.mpr) {
+    showToast('Οι μετρήσεις είναι διαθέσιμες μόνο σε απλή προβολή');
+    return;
+  }
+  state.mode = mode;
+  syncModeButtons();
+  hideProbe();
+  cancelProbeHold();
+
+  if (MEASURE_MODES.includes(mode)) {
+    state.measureMode = mode;
+    state.pendingMeasure = { imageId: '', points: [] };
+    state.hoverWorld = null;
+    state.gestures?.setEnabled(false);
+    renderMeasurements();
+    showToast(
+      mode === 'distance' ? 'Πάτησε 2 σημεία για απόσταση (mm)' : 'Πάτησε 3 σημεία: αρχή, κορυφή, τέλος (μοίρες)',
+    );
+    return;
+  }
+
+  state.measureMode = null;
+  state.pendingMeasure = { imageId: '', points: [] };
+  state.hoverWorld = null;
+  renderMeasurements();
+  state.gestures?.setEnabled(!state.mpr);
+  state.gestures?.setMode(mode);
 }
 
 function bindUi() {
@@ -711,7 +1380,16 @@ function bindUi() {
   els.openBtn.addEventListener('click', openOpenMenu);
   els.emptyOpenBtn.addEventListener('click', openFiles);
   els.emptyFolderBtn.addEventListener('click', openFolder);
-  els.resetBtn.addEventListener('click', () => viewer.resetView());
+  els.resetBtn.addEventListener('click', () => {
+    if (state.mpr) {
+      const def = getDefaultWindow();
+      state.mpr.setWindow(def.width, def.level);
+      return;
+    }
+    viewer.resetView();
+    state.inverted = viewer.getInvert();
+    syncInvertButton();
+  });
   els.closeBtn.addEventListener('click', closeStudy);
 
   els.fileInput.addEventListener('change', () => {
@@ -723,9 +1401,36 @@ function bindUi() {
     els.folderInput.value = '';
   });
 
-  for (const button of document.querySelectorAll('.mode-btn')) {
-    button.addEventListener('click', () => setMode(button.dataset.mode));
+  for (const button of document.querySelectorAll('.mode-btn[data-mode]')) {
+    button.addEventListener('click', () => selectMode(button.dataset.mode));
   }
+
+  els.mprBtn.addEventListener('click', () => {
+    if (state.mpr) {
+      exitMpr(true);
+    } else {
+      enterMpr();
+    }
+  });
+  els.cineBtn.addEventListener('click', cycleCine);
+  els.presetsBtn.addEventListener('click', openPresetsSheet);
+  els.invertBtn.addEventListener('click', toggleInvertAction);
+  els.rotateBtn.addEventListener('click', rotateAction);
+  els.flipBtn.addEventListener('click', flipAction);
+  els.clearMeasureBtn.addEventListener('click', () => {
+    clearMeasurements();
+    showToast('Καθαρίστηκαν οι μετρήσεις');
+  });
+  els.focusBtn.addEventListener('click', () => setFocusMode(true));
+  els.focusExit.addEventListener('click', () => setFocusMode(false));
+
+  els.viewport.addEventListener('contextmenu', (event) => event.preventDefault());
+  els.viewport.addEventListener('pointerdown', onMeasurePointerDown);
+  els.viewport.addEventListener('pointermove', onMeasurePointerMove);
+  els.viewport.addEventListener('pointerdown', onProbePointerDown);
+  els.viewport.addEventListener('pointermove', onProbePointerMove);
+  els.viewport.addEventListener('pointerup', onProbePointerUp);
+  els.viewport.addEventListener('pointercancel', onProbePointerUp);
 
   els.sliceSlider.addEventListener('pointerdown', slicePointerDown);
   els.sliceSlider.addEventListener('pointermove', slicePointerMove);
@@ -742,7 +1447,7 @@ function bindUi() {
 
   // Desktop convenience: arrow keys page through slices.
   window.addEventListener('keydown', (event) => {
-    if (state.activeSeries < 0) {
+    if (state.activeSeries < 0 || state.mpr || state.measureMode) {
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {

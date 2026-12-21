@@ -19,6 +19,7 @@ const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
 export function attachGestures(element, initialMode = Mode.SCROLL) {
   let mode = initialMode;
+  let enabled = true;
   const pointers = new Map();
   let gesture = null;
   let wheelAccum = 0;
@@ -93,7 +94,7 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
   }
 
   function onPointerDown(event) {
-    if (event.pointerType === 'mouse' && event.button !== 0) {
+    if (!enabled || (event.pointerType === 'mouse' && event.button !== 0)) {
       return;
     }
     event.preventDefault();
@@ -142,6 +143,9 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
 
   // Mouse wheel / trackpad scrolls slices on desktop.
   function onWheel(event) {
+    if (!enabled) {
+      return;
+    }
     event.preventDefault();
     const delta = event.deltaMode === 1 ? event.deltaY * WHEEL_LINE_HEIGHT : event.deltaY;
     wheelAccum += delta;
@@ -170,5 +174,12 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
       }
     },
     getMode: () => mode,
+    setEnabled(next) {
+      enabled = Boolean(next);
+      if (!enabled) {
+        pointers.clear();
+        gesture = null;
+      }
+    },
   };
 }

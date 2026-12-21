@@ -1,4 +1,4 @@
-import { RenderingEngine, Enums, init as coreInit, cache } from '@cornerstonejs/core';
+import { RenderingEngine, Enums, init as coreInit, cache, utilities } from '@cornerstonejs/core';
 import { init as dicomLoaderInit, wadouri } from '@cornerstonejs/dicom-image-loader';
 
 const ENGINE_ID = 'dicom-viewer';
@@ -168,9 +168,128 @@ export function resetView() {
     return;
   }
   viewport.resetCamera();
+  viewport.setViewPresentation({ rotation: 0, flipHorizontal: false, flipVertical: false });
   viewport.resetProperties();
   viewport.render();
   scheduleChange();
+}
+
+// Invert grayscale display (stack viewport only; MPR keeps its own flag).
+export function getInvert() {
+  return viewport?.getProperties()?.invert === true;
+}
+
+export function setInvert(value) {
+  if (!viewport) {
+    return false;
+  }
+  const next = Boolean(value);
+  if (getInvert() !== next) {
+    viewport.setProperties({ invert: next });
+    viewport.render();
+    scheduleChange();
+  }
+  return next;
+}
+
+export function toggleInvert() {
+  return setInvert(!getInvert());
+}
+
+// Rotate 90 degrees clockwise (stack viewport only).
+export function rotate90() {
+  if (!viewport) {
+    return;
+  }
+  const presentation = viewport.getViewPresentation();
+  const rotation = ((presentation.rotation ?? 0) + 90) % 360;
+  viewport.setViewPresentation({ ...presentation, rotation });
+  viewport.render();
+  scheduleChange();
+}
+
+// Flip image horizontally (stack viewport only).
+export function flipHorizontal() {
+  if (!viewport) {
+    return;
+  }
+  const presentation = viewport.getViewPresentation();
+  viewport.setViewPresentation({ ...presentation, flipHorizontal: !presentation.flipHorizontal });
+  viewport.render();
+  scheduleChange();
+}
+
+export function getCurrentImageId() {
+  return viewport?.getCurrentImageId?.() ?? '';
+}
+
+// Client (page) coordinates -> world coordinates on the current image plane.
+export function clientToWorld(clientX, clientY) {
+  if (!viewport) {
+    return null;
+  }
+  const rect = element.getBoundingClientRect();
+  try {
+    return viewport.canvasToWorld([clientX - rect.left, clientY - rect.top]);
+  } catch {
+    return null;
+  }
+}
+
+// World coordinates -> CSS pixel coordinates relative to the viewport element.
+export function worldToViewport(world) {
+  if (!viewport) {
+    return null;
+  }
+  try {
+    const [x, y] = viewport.worldToCanvas(world);
+    return [x, y];
+  } catch {
+    return null;
+  }
+}
+
+// Sample the displayed pixel under the cursor (HU on CT, raw signal otherwise).
+export function probe(clientX, clientY) {
+  if (!viewport) {
+    return null;
+  }
+  const world = clientToWorld(clientX, clientY);
+  if (!world) {
+    return null;
+  }
+  const imageData = viewport.getImageData?.();
+  const scalar = imageData?.scalarData;
+  if (!scalar) {
+    return null;
+  }
+  let index;
+  try {
+    index = utilities.transformWorldToIndex(imageData.imageData, world);
+  } catch {
+    return null;
+  }
+  const [cols, rows] = imageData.dimensions;
+  const x = Math.round(index[0]);
+  const y = Math.round(index[1]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= cols || y >= rows) {
+    return null;
+  }
+  let value = scalar[x + y * cols];
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+  const preScaled = imageData.preScale?.scaled === true;
+  if (!preScaled) {
+    const image = viewport.getCornerstoneImage?.();
+    value = value * (image?.slope ?? 1) + (image?.intercept ?? 0);
+  }
+  const modality = viewport.modality || '';
+  return {
+    value,
+    unit: modality === 'CT' ? 'HU' : '',
+    modality,
+  };
 }
 
 // Jump directly to a slice index (0-based).

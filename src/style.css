@@ -793,24 +793,38 @@ body.has-study #empty-state {
 
 #toolbar {
   flex: none;
-  display: flex;
-  gap: 6px;
   height: calc(var(--toolbar-h) + var(--safe-bottom));
   padding: 7px 10px calc(7px + var(--safe-bottom));
   background: var(--chrome);
   border-top: 1px solid var(--line);
 }
 
-.mode-btn {
-  flex: 1;
-  min-width: 0;
+.toolbar-scroll {
+  display: flex;
+  gap: 6px;
   height: 44px;
-  padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.toolbar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.mode-btn {
+  flex: 0 0 auto;
+  min-width: 48px;
+  height: 44px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--chrome-2);
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -822,6 +836,164 @@ body.has-study #empty-state {
   color: var(--accent-ink);
 }
 
+/* ---------- Measurements + HU probe ---------- */
+
+.measure-layer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--panel-w);
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+}
+
+body:not(.has-study) .measure-layer {
+  display: none;
+}
+
+#probe-tip {
+  position: fixed;
+  z-index: 60;
+  padding: 6px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  background: rgba(11, 17, 24, 0.94);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#probe-tip[hidden] {
+  display: none;
+}
+
+/* ---------- MPR (three-plane volume view) ---------- */
+
+#mpr-view {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--panel-w);
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  background: #000;
+}
+
+#mpr-view[hidden] {
+  display: none;
+}
+
+.mpr-cell {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: crosshair;
+}
+
+.mpr-cell canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mpr-label {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 2px #000, 0 0 5px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+body.mpr-mode #viewport,
+body.mpr-mode .measure-layer,
+body.mpr-mode .slice-slider {
+  visibility: hidden;
+}
+
+body.mpr-mode #overlay-tl {
+  display: none;
+}
+
+body.mpr-mode #overlay-bl {
+  left: 10px;
+}
+
+@media (min-width: 720px) {
+  #mpr-view {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: 1fr;
+  }
+}
+
+/* ---------- Focus mode (full-screen image) ---------- */
+
+#focus-exit {
+  position: absolute;
+  top: calc(8px + var(--safe-top));
+  right: 8px;
+  z-index: 8;
+  display: none;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(11, 17, 24, 0.86);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+body.focus-mode {
+  --panel-w: 0px;
+}
+
+body.focus-mode #topbar,
+body.focus-mode #series-panel,
+body.focus-mode #toolbar {
+  display: none;
+}
+
+body.focus-mode #focus-exit {
+  display: block;
+}
+
+body.focus-mode #overlay-tl,
+body.focus-mode #overlay-tr {
+  top: calc(8px + var(--safe-top));
+}
+
+body.focus-mode #overlay-tr {
+  right: 86px;
+}
+
+body.focus-mode #overlay-bl,
+body.focus-mode #overlay-br {
+  bottom: calc(8px + var(--safe-bottom));
+}
+
+body.focus-mode .slice-slider {
+  top: calc(46px + var(--safe-top));
+  bottom: calc(50px + var(--safe-bottom));
+}
+
 @media (max-width: 360px) {
   :root {
     --panel-w: 86px;
@@ -829,6 +1001,6 @@ body.has-study #empty-state {
 
   .mode-btn {
     font-size: 0.74rem;
-    padding: 0 3px;
+    padding: 0 9px;
   }
 }

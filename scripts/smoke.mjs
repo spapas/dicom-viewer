@@ -439,6 +439,152 @@ try {
     );
     console.log('ok - touch drag on slider jumps to 11 / 24');
 
+    // --- Presets / invert / rotate / flip ---
+    await page.locator('#presets-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    await page.locator('[data-preset="bone"]').click();
+    await page.waitForFunction(() => /W 2000\s+L 400/.test(document.getElementById('overlay-bl').textContent), null, {
+      timeout: 5000,
+    });
+    console.log('ok - CT bone preset applies W/L');
+    await page.locator('#invert-btn').click();
+    assert(
+      await page.locator('#invert-btn').evaluate((b) => b.classList.contains('active')),
+      'invert toggles on',
+    );
+    await page.locator('#invert-btn').click();
+    assert(
+      !(await page.locator('#invert-btn').evaluate((b) => b.classList.contains('active'))),
+      'invert toggles off',
+    );
+    await page.locator('#rotate-btn').click();
+    await page.locator('#flip-btn').click();
+    await page.waitForTimeout(250);
+    await page.locator('#reset-btn').click();
+    await page.waitForFunction(() => /W 2063\s+L 136/.test(document.getElementById('overlay-bl').textContent), null, {
+      timeout: 5000,
+    });
+    console.log('ok - reset restores default window after preset');
+
+    // --- Measurements (distance + angle) ---
+    const vpBox = await page.locator('#viewport').boundingBox();
+    const pt = (fx, fy) => [vpBox.x + vpBox.width * fx, vpBox.y + vpBox.height * fy];
+    await page.locator('.mode-btn[data-mode="distance"]').click();
+    await page.mouse.click(...pt(0.35, 0.4));
+    await page.mouse.click(...pt(0.6, 0.55));
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer text').length === 1, null, {
+      timeout: 5000,
+    });
+    const distText = await page.locator('#measure-layer text').first().textContent();
+    assert(/^\d+(\.\d+)? mm$/.test(distText), `distance measurement shows mm (${distText})`);
+    await page.locator('.mode-btn[data-mode="angle"]').click();
+    await page.mouse.click(...pt(0.4, 0.45));
+    await page.mouse.click(...pt(0.5, 0.55));
+    await page.mouse.click(...pt(0.62, 0.42));
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer text').length === 2, null, {
+      timeout: 5000,
+    });
+    const angleText = await page.locator('#measure-layer text').nth(1).textContent();
+    assert(/^\d+°$/.test(angleText), `angle measurement shows degrees (${angleText})`);
+    await page.screenshot({ path: join(SHOT_DIR, 'shot-measurements.png') });
+    await page.locator('#clear-measure-btn').click();
+    assert((await page.locator('#measure-layer text').count()) === 0, 'clear measurements removes overlays');
+
+    // --- HU probe on long press ---
+    await page.locator('.mode-btn[data-mode="scroll"]').click();
+    await page.mouse.move(...pt(0.5, 0.5));
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    const probeVisible = await page.locator('#probe-tip').isVisible();
+    const probeText = probeVisible ? await page.locator('#probe-tip').textContent() : '';
+    await page.mouse.up();
+    assert(probeVisible && /HU -?\d+/.test(probeText), `long press shows HU value (${probeText})`);
+
+    // --- Cine autoplay ---
+    await page.locator('#cine-btn').click();
+    await page.waitForTimeout(100);
+    assert((await page.locator('#cine-btn').textContent()) === 'Cine 8', 'cine starts at 8 fps');
+    const beforeCine = await page.locator('#overlay-tr').textContent();
+    await page.waitForTimeout(650);
+    const afterCine = await page.locator('#overlay-tr').textContent();
+    assert(beforeCine !== afterCine, `cine advances slices (${beforeCine} -> ${afterCine})`);
+    await page.locator('#cine-btn').click();
+    await page.locator('#cine-btn').click();
+    assert((await page.locator('#cine-btn').textContent()) === 'Cine', 'cine stops after cycling off');
+
+    // --- Focus mode ---
+    await page.locator('#focus-btn').click();
+    await page.waitForTimeout(300);
+    assert(
+      await page.evaluate(
+        () =>
+          document.body.classList.contains('focus-mode') &&
+          getComputedStyle(document.getElementById('toolbar')).display === 'none' &&
+          document.getElementById('focus-exit').offsetParent !== null,
+      ),
+      'focus mode hides chrome and shows exit',
+    );
+    await page.locator('#focus-exit').click();
+    await page.waitForTimeout(300);
+    assert(
+      await page.evaluate(
+        () =>
+          !document.body.classList.contains('focus-mode') &&
+          getComputedStyle(document.getElementById('toolbar')).display !== 'none',
+      ),
+      'focus exit restores chrome',
+    );
+
+    // --- MPR on the 24-slice volume ---
+    await page.locator('#mpr-btn').click();
+    await page.waitForFunction(
+      () => document.body.classList.contains('mpr-mode') && document.getElementById('busy').hidden,
+      null,
+      { timeout: 60000 },
+    );
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.mpr-label')].every((l) => l.textContent.length > 3),
+      null,
+      { timeout: 10000 },
+    );
+    const mprInfo = await page.evaluate(() => ({
+      labels: [...document.querySelectorAll('.mpr-label')].map((l) => l.textContent),
+      counter: document.getElementById('overlay-tr').textContent,
+      zoom: document.getElementById('overlay-br').textContent,
+      canvases: [...document.querySelectorAll('#mpr-view canvas')].map((c) => ({ w: c.width, h: c.height })),
+    }));
+    console.log('mpr:', JSON.stringify(mprInfo.labels), mprInfo.counter, mprInfo.zoom);
+    assert(mprInfo.labels.length === 3 && mprInfo.zoom === 'MPR', 'MPR shows three planes');
+    assert(mprInfo.canvases.every((c) => c.w > 0 && c.h > 0), 'MPR canvases have size');
+    assert(/\/ 24$/.test(mprInfo.counter), 'MPR overlay shows axial slice counter');
+    await page.screenshot({ path: join(SHOT_DIR, 'shot-mpr.png') });
+
+    const axBox = await page.locator('.mpr-cell[data-plane="axial"]').boundingBox();
+    const sagBefore = await page.locator('.mpr-cell[data-plane="sagittal"] .mpr-label').textContent();
+    await page.mouse.move(axBox.x + axBox.width * 0.3, axBox.y + axBox.height * 0.4);
+    await page.mouse.down();
+    await page.mouse.move(axBox.x + axBox.width * 0.7, axBox.y + axBox.height * 0.6, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    const sagAfter = await page.locator('.mpr-cell[data-plane="sagittal"] .mpr-label').textContent();
+    assert(sagBefore !== sagAfter, `MPR crosshair drag updates other planes (${sagBefore} -> ${sagAfter})`);
+
+    await page.locator('.mode-btn[data-mode="window"]').click();
+    const corBox = await page.locator('.mpr-cell[data-plane="coronal"]').boundingBox();
+    const wlBeforeMpr = await page.locator('#overlay-bl').textContent();
+    await page.mouse.move(corBox.x + corBox.width / 2, corBox.y + corBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(corBox.x + corBox.width / 2 + 60, corBox.y + corBox.height / 2 + 20, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    assert((await page.locator('#overlay-bl').textContent()) !== wlBeforeMpr, 'MPR window drag changes W/L');
+
+    await page.locator('#mpr-btn').click();
+    await page.waitForFunction(() => !document.body.classList.contains('mpr-mode'), null, { timeout: 10000 });
+    await page.locator('.mode-btn[data-mode="scroll"]').click();
+    await page.waitForTimeout(400);
+    assert(await page.locator('#slice-slider').isVisible(), 'slice slider returns after MPR exit');
+
     await page.screenshot({ path: join(SHOT_DIR, 'shot-series24.png') });
   }
 
