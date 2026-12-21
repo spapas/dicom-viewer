@@ -1,5 +1,6 @@
 :root {
   --bg: #000;
+  --viewer-bg: #000;
   --chrome: #0b1118;
   --chrome-2: #131c27;
   --line: #1f2b3a;
@@ -7,6 +8,21 @@
   --muted: #8ea0b5;
   --accent: #2dd4bf;
   --accent-ink: #04211d;
+  --hover: var(--hover);
+  --surface: var(--surface);
+  --surface-border: var(--surface-border);
+  --body-text: var(--body-text);
+  --glossary-text: var(--glossary-text);
+  --empty-bg-1: #101c29;
+  --empty-bg-2: #05080c;
+  --danger: var(--danger);
+  --toast-bg: rgba(15, 23, 33, 0.95);
+  --backdrop: rgba(0, 0, 0, 0.6);
+  --glass-bg: rgba(11, 17, 24, 0.9);
+  --glass-text: #e6edf5;
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-accent: #2dd4bf;
+  --viewer-accent: #2dd4bf;
   --radius: 12px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -15,6 +31,28 @@
   --toolbar-h: 58px;
   --panel-w: 96px;
   --series-strip-h: 0px;
+}
+
+/* Light theme: light chrome around a black image viewport. */
+html[data-theme='light'] {
+  --bg: #e8edf3;
+  --chrome: #f6f8fb;
+  --chrome-2: #e9eef5;
+  --line: #cbd5e1;
+  --text: #0f172a;
+  --muted: #5b6b80;
+  --accent: #0f8f80;
+  --accent-ink: #ffffff;
+  --hover: #dbe4ee;
+  --surface: #ffffff;
+  --surface-border: #cbd5e1;
+  --body-text: #334155;
+  --glossary-text: #334155;
+  --empty-bg-1: #ffffff;
+  --empty-bg-2: #dce5ef;
+  --danger: #b91c1c;
+  --toast-bg: rgba(255, 255, 255, 0.97);
+  --backdrop: rgba(15, 23, 42, 0.4);
 }
 
 * {
@@ -102,7 +140,7 @@ body {
 }
 
 .icon-btn:active {
-  background: #1c2938;
+  background: var(--hover);
 }
 
 .icon-btn svg {
@@ -227,7 +265,7 @@ body:not(.has-study) #series-panel {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--bg);
+  background: var(--viewer-bg);
   overflow: hidden;
 }
 
@@ -276,7 +314,7 @@ body:not(.has-study) #series-panel {
 
 #ov-modality {
   font-weight: 700;
-  color: var(--accent);
+  color: var(--viewer-accent);
 }
 
 #ov-series {
@@ -374,11 +412,11 @@ body:not(.has-study) .slice-slider {
   right: calc(100% - 1px);
   top: 50%;
   padding: 3px 7px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 8px;
-  background: rgba(11, 17, 24, 0.9);
+  background: var(--glass-bg);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  color: var(--text);
+  color: var(--glass-text);
   font-size: 0.72rem;
   line-height: 1.2;
   white-space: nowrap;
@@ -387,8 +425,8 @@ body:not(.has-study) .slice-slider {
 }
 
 .slice-slider.dragging .slice-bubble {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--glass-accent);
+  color: var(--glass-accent);
 }
 
 /* Tappable/hoverable glossary terms inside overlay text */
@@ -426,9 +464,9 @@ body:not(.has-study) .slice-slider {
   z-index: 60;
   max-width: min(290px, calc(100vw - 16px));
   padding: 9px 11px;
-  border: 1px solid #2b3d52;
+  border: 1px solid var(--surface-border);
   border-radius: 10px;
-  background: #0f1a26;
+  background: var(--surface);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   color: var(--text);
   font-size: 0.8rem;
@@ -469,7 +507,7 @@ body:not(.has-study) .slice-slider {
 .sheet-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--backdrop);
 }
 
 .sheet-panel {
@@ -595,7 +633,7 @@ body:not(.has-study) .slice-slider {
 
 .help-text {
   margin: 0;
-  color: #cfdbe8;
+  color: var(--body-text);
   font-size: 0.85rem;
   line-height: 1.5;
 }
@@ -664,7 +702,7 @@ body:not(.has-study) .slice-slider {
 }
 
 .measure-btn.danger {
-  color: #fca5a5;
+  color: var(--danger);
 }
 
 /* PACS / DICOMweb sheet */
@@ -723,7 +761,7 @@ body:not(.has-study) .slice-slider {
 }
 
 .pacs-item:active {
-  background: #1c2938;
+  background: var(--hover);
 }
 
 #glossary-search {
@@ -776,7 +814,7 @@ body:not(.has-study) .slice-slider {
 
 .glossary-text {
   margin: 0;
-  color: #c9d6e4;
+  color: var(--glossary-text);
   font-size: 0.82rem;
   line-height: 1.45;
 }
@@ -812,7 +850,7 @@ body:not(.has-study) #close-btn {
   gap: 10px;
   padding: 24px;
   text-align: center;
-  background: radial-gradient(120% 90% at 50% 0%, #101c29 0%, #05080c 70%);
+  background: radial-gradient(120% 90% at 50% 0%, var(--empty-bg-1) 0%, var(--empty-bg-2) 70%);
 }
 
 body.has-study #empty-state {
@@ -897,7 +935,7 @@ body.has-study #empty-state {
 }
 
 .ghost-btn:active {
-  background: #1c2938;
+  background: var(--hover);
 }
 
 /* ---------- Busy + toast ---------- */
@@ -911,6 +949,7 @@ body.has-study #empty-state {
   justify-content: center;
   gap: 12px;
   background: rgba(0, 0, 0, 0.55);
+  color: var(--glass-text);
   font-size: 0.9rem;
 }
 
@@ -941,7 +980,7 @@ body.has-study #empty-state {
   max-width: calc(100% - 32px);
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(15, 23, 33, 0.95);
+  background: var(--toast-bg);
   border: 1px solid var(--line);
   color: var(--text);
   font-size: 0.82rem;
@@ -1030,10 +1069,11 @@ body:not(.has-study) .measure-layer {
   align-items: center;
   gap: 5px;
   padding: 4px 5px 4px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(11, 17, 24, 0.9);
+  background: var(--glass-bg);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  color: var(--glass-text);
   transform: translateX(-50%);
   white-space: nowrap;
 }
@@ -1052,7 +1092,7 @@ body.focus-mode #measure-actions {
 
 #measure-count {
   min-width: 14px;
-  color: var(--accent);
+  color: var(--glass-accent);
   font-size: 0.78rem;
   font-weight: 700;
   text-align: center;
@@ -1068,10 +1108,10 @@ body.focus-mode #measure-actions {
   gap: 4px;
   height: 34px;
   padding: 0 11px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: var(--chrome-2);
-  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--glass-text);
   font: inherit;
   font-size: 0.76rem;
   font-weight: 600;
@@ -1079,18 +1119,18 @@ body.focus-mode #measure-actions {
 }
 
 #measure-actions button:active {
-  background: #1c2938;
+  background: rgba(255, 255, 255, 0.18);
 }
 
 #probe-tip {
   position: fixed;
   z-index: 60;
   padding: 6px 10px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--glass-accent);
   border-radius: 9px;
-  background: rgba(11, 17, 24, 0.94);
+  background: var(--glass-bg);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
-  color: var(--text);
+  color: var(--glass-text);
   font-size: 0.82rem;
   font-weight: 700;
   white-space: nowrap;
@@ -1142,7 +1182,7 @@ body.focus-mode #measure-actions {
   position: absolute;
   top: 4px;
   left: 6px;
-  color: var(--accent);
+  color: var(--viewer-accent);
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -1201,7 +1241,7 @@ body.mpr-mode #overlay-bl {
   position: absolute;
   top: 8px;
   left: 10px;
-  color: var(--accent);
+  color: var(--viewer-accent);
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -1215,10 +1255,10 @@ body.mpr-mode #overlay-bl {
   bottom: 12px;
   z-index: 2;
   padding: 8px 16px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(11, 17, 24, 0.86);
-  color: var(--text);
+  background: var(--glass-bg);
+  color: var(--glass-text);
   font: inherit;
   font-size: 0.78rem;
   font-weight: 600;
@@ -1227,7 +1267,7 @@ body.mpr-mode #overlay-bl {
 }
 
 .mip-style-btn:active {
-  background: #1c2938;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .mip-zoom {
@@ -1245,10 +1285,10 @@ body.mpr-mode #overlay-bl {
   width: 38px;
   height: 38px;
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 50%;
-  background: rgba(11, 17, 24, 0.82);
-  color: var(--text);
+  background: var(--glass-bg);
+  color: var(--glass-text);
   font: inherit;
   font-size: 1.1rem;
   font-weight: 600;
@@ -1257,7 +1297,7 @@ body.mpr-mode #overlay-bl {
 }
 
 .mip-zoom button:active {
-  background: #1c2938;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 #offline-badge {
@@ -1304,10 +1344,10 @@ body.mip-mode #overlay-bl {
   z-index: 8;
   display: none;
   padding: 8px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 10px;
-  background: rgba(11, 17, 24, 0.86);
-  color: var(--text);
+  background: var(--glass-bg);
+  color: var(--glass-text);
   font: inherit;
   font-size: 0.8rem;
   font-weight: 600;

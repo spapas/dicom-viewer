@@ -466,6 +466,25 @@ try {
     );
     console.log('ok - touch drag on slider jumps to 11 / 24');
 
+    // --- Theme cycle: auto -> light -> dark -> auto ---
+    const themeBefore = await page.evaluate(() => document.documentElement.dataset.theme);
+    await page.locator('#theme-btn').click();
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'theme switches to light');
+    await page.locator('#theme-btn').click();
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'theme switches to dark');
+    await page.screenshot({ path: join(SHOT_DIR, 'shot-dark-theme.png') });
+    await page.locator('#theme-btn').click();
+    const themeAuto = await page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      stored: localStorage.getItem('dicomViewerTheme'),
+      expected: matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+    }));
+    console.log('theme:', themeBefore, '-> auto ->', JSON.stringify(themeAuto));
+    assert(
+      themeAuto.stored === 'auto' && themeAuto.theme === themeAuto.expected,
+      'auto theme follows prefers-color-scheme',
+    );
+
     // --- Presets / invert / rotate / flip ---
     await page.locator('#presets-btn').click();
     await page.waitForSelector('#sheet:not([hidden])');

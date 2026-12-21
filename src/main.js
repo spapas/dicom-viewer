@@ -26,8 +26,20 @@ const PWA_REGISTER_ERROR = 'service worker registration failed';
 const PACS_TOKEN_KEY = 'dicomViewerPacsToken';
 const PACS_HISTORY_KEY = 'dicomViewerPacsHistory';
 const PACS_HISTORY_MAX = 5;
+const THEME_KEY = 'dicomViewerTheme';
+const THEME_MODES = ['auto', 'light', 'dark'];
 let pacsAuthHeader = '';
 let deferredInstallPrompt = null;
+let themeMode = loadThemeMode();
+
+function loadThemeMode() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return THEME_MODES.includes(saved) ? saved : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
 
 // CT window presets (width / level in HU). MR presets are relative to the DICOM default.
 const CT_PRESETS = [
@@ -108,6 +120,7 @@ const els = {
   clearMeasureBtn: $('clear-measure-btn'),
   undoBtn: $('undo-btn'),
   langBtn: $('lang-btn'),
+  themeBtn: $('theme-btn'),
   installBtn: $('install-btn'),
   focusBtn: $('focus-btn'),
   mipZoomIn: $('mip-zoom-in'),
@@ -1524,9 +1537,41 @@ function updateLangButton() {
   els.emptyLangBtn.setAttribute('aria-label', t('lang.switch'));
 }
 
+function applyTheme() {
+  const resolved =
+    themeMode === 'auto'
+      ? window.matchMedia?.('(prefers-color-scheme: light)').matches
+        ? 'light'
+        : 'dark'
+      : themeMode;
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute('content', resolved === 'light' ? '#f6f8fb' : '#0b1118');
+  }
+  updateThemeButton();
+}
+
+function updateThemeButton() {
+  els.themeBtn.textContent = t(`theme.${themeMode}`);
+  els.themeBtn.title = t('theme.title');
+  els.themeBtn.setAttribute('aria-label', t('theme.title'));
+}
+
+function cycleTheme() {
+  themeMode = THEME_MODES[(THEME_MODES.indexOf(themeMode) + 1) % THEME_MODES.length];
+  try {
+    localStorage.setItem(THEME_KEY, themeMode);
+  } catch {
+    // ignore
+  }
+  applyTheme();
+}
+
 function applyLanguage() {
   applyStaticTranslations();
   updateLangButton();
+  updateThemeButton();
   updateCineButton();
   if (state.activeSeries >= 0) {
     const series = state.seriesList[state.activeSeries];
@@ -2931,6 +2976,7 @@ function bindUi() {
   els.mipResetBtn.addEventListener('click', () => state.mip?.resetView());
   els.langBtn.addEventListener('click', toggleLanguage);
   els.emptyLangBtn.addEventListener('click', toggleLanguage);
+  els.themeBtn.addEventListener('click', cycleTheme);
   els.focusBtn.addEventListener('click', () => setFocusMode(true));
   els.focusExit.addEventListener('click', () => setFocusMode(false));
 
@@ -2981,6 +3027,12 @@ function bindUi() {
 
 async function boot() {
   applyStaticTranslations();
+  applyTheme();
+  window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
+    if (themeMode === 'auto') {
+      applyTheme();
+    }
+  });
   updateLangButton();
   updateCineButton();
   bindGlossary();

@@ -11,6 +11,24 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>DICOM Viewer</title>
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('dicomViewerTheme') || 'auto';
+          var resolved =
+            mode === 'auto'
+              ? matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark'
+              : mode === 'light'
+                ? 'light'
+                : 'dark';
+          document.documentElement.dataset.theme = resolved;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app">
@@ -163,6 +181,7 @@
           <button id="clear-measure-btn" class="mode-btn" type="button" data-i18n="mode.clear">Καθαρισμός</button>
           <button id="export-btn" class="mode-btn" type="button" data-i18n="mode.export">Εξαγωγή</button>
           <button id="lang-btn" class="mode-btn" type="button" data-i18n-aria="lang.switch" data-i18n-title="lang.switch">EN</button>
+          <button id="theme-btn" class="mode-btn" type="button" data-i18n-title="theme.title" data-i18n-aria="theme.title">Auto</button>
           <button id="install-btn" class="mode-btn" type="button" hidden data-i18n="mode.install">Εγκατάσταση</button>
           <button id="focus-btn" class="mode-btn" type="button" data-i18n="mode.focus">Πλήρης</button>
         </div>
