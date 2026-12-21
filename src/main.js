@@ -543,6 +543,7 @@ const HELP_SECTIONS = [
   ['mpr', ['mpr']],
   ['3d', ['3d']],
   ['glossary', ['glossary']],
+  ['keys', ['keys']],
   ['export', ['export']],
   ['safety', ['safety']],
 ];
@@ -962,7 +963,9 @@ function measurementCount() {
 // Floating undo/clear bar appears whenever there is something to manage.
 function updateMeasureActions() {
   const count = measurementCount();
-  els.measureActions.hidden = count <= 0 || state.activeSeries < 0;
+  const visible = count > 0 && state.activeSeries >= 0;
+  els.measureActions.hidden = !visible;
+  document.body.classList.toggle('has-measure', visible);
   els.measureCount.textContent = String(count);
 }
 
@@ -3005,24 +3008,120 @@ function bindUi() {
   els.sliceSlider.addEventListener('pointercancel', slicePointerCancel);
   els.sliceSlider.addEventListener('keydown', sliceKeyDown);
 
-  // Desktop convenience: drag & drop files onto the window.
+  // Desktop convenience: drag & drop files or whole folders onto the window.
   window.addEventListener('dragover', (event) => event.preventDefault());
-  window.addEventListener('drop', (event) => {
+  window.addEventListener('drop', async (event) => {
     event.preventDefault();
-    handleFiles(event.dataTransfer?.files ?? []);
+    const files = await collectDroppedFiles(event.dataTransfer);
+    handleFiles(files);
   });
 
-  // Desktop convenience: arrow keys page through slices.
-  window.addEventListener('keydown', (event) => {
-    if (state.activeSeries < 0 || state.mpr || state.measureMode) {
-      return;
-    }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+  window.addEventListener('keydown', onWindowKeyDown);
+}
+
+async function readDroppedEntry(entry, out) {
+  if (!entry) {
+    return;
+  }
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    out.push(file);
+    return;
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    let batch;
+    do {
+      batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      for (const child of batch) {
+        await readDroppedEntry(child, out);
+      }
+    } while (batch.length);
+  }
+}
+
+async function collectDroppedFiles(dataTransfer) {
+  const items = [...(dataTransfer?.items ?? [])];
+  const entries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) {
+    return [...(dataTransfer?.files ?? [])];
+  }
+  const out = [];
+  for (const entry of entries) {
+    await readDroppedEntry(entry, out);
+  }
+  return out;
+}
+
+// Keyboard shortcuts for desktop (ignored while typing or while a sheet is open).
+function onWindowKeyDown(event) {
+  const target = event.target;
+  const typing =
+    target instanceof HTMLElement &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+  if (typing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  const key = event.key;
+  if (!els.sheet.hidden) {
+    return;
+  }
+
+  if (key === 'ArrowDown' || key === 'ArrowRight') {
+    if (state.activeSeries >= 0 && !state.mpr && !state.mip && !state.measureMode && !state.roiMode) {
       viewer.scrollBy(1);
-    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+    }
+    return;
+  }
+  if (key === 'ArrowUp' || key === 'ArrowLeft') {
+    if (state.activeSeries >= 0 && !state.mpr && !state.mip && !state.measureMode && !state.roiMode) {
       viewer.scrollBy(-1);
     }
-  });
+    return;
+  }
+  if (key === '?') {
+    openHelpSheet();
+    return;
+  }
+  if (key === 'Escape') {
+    return;
+  }
+  const resetAction = () => {
+    if (state.mpr) {
+      const def = getDefaultWindow();
+      state.mpr.setWindow(def.width, def.level);
+    } else if (state.mip) {
+      const def = getDefaultWindow();
+      state.mip.setWindow(def.width, def.level);
+    } else {
+      viewer.resetView();
+      state.inverted = viewer.getInvert();
+      syncInvertButton();
+    }
+  };
+  const shortcuts = {
+    1: () => selectMode(Mode.SCROLL),
+    2: () => selectMode(Mode.WINDOW),
+    3: () => selectMode(Mode.ZOOM),
+    4: () => selectMode(Mode.PAN),
+    5: () => selectMode('distance'),
+    6: () => selectMode('angle'),
+    7: () => selectMode('roi'),
+    0: resetAction,
+    m: () => (state.mpr ? exitMpr(true) : enterMpr()),
+    v: () => (state.mip ? exitMip(true) : enterMip()),
+    c: cycleCine,
+    p: openPresetsSheet,
+    i: toggleInvertAction,
+    e: openExportSheet,
+    f: () => setFocusMode(!state.focusMode),
+    t: cycleTheme,
+  };
+  const action = shortcuts[key.toLowerCase()];
+  if (action) {
+    event.preventDefault();
+    action();
+  }
 }
 
 async function boot() {

@@ -996,6 +996,10 @@ body.has-study #empty-state {
   transform: translate(-50%, 0);
 }
 
+body.has-measure #toast {
+  bottom: calc(84px + var(--series-strip-h));
+}
+
 /* ---------- Bottom toolbar ---------- */
 
 #toolbar {
@@ -1386,6 +1390,25 @@ body.focus-mode #overlay-br {
 body.focus-mode .slice-slider {
   top: calc(46px + var(--safe-top));
   bottom: calc(50px + var(--safe-bottom));
+}
+
+@media (max-width: 420px) {
+  #topbar {
+    gap: 5px;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+  }
+
+  .icon-btn svg {
+    width: 20px;
+    height: 20px;
+  }
 }
 
 @media (max-width: 360px) {

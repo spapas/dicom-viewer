@@ -952,6 +952,32 @@ try {
   await page.locator('#sheet-close').click();
   await page.waitForSelector('#sheet', { state: 'hidden' });
 
+  // --- Keyboard shortcuts (desktop) ---
+  await page.keyboard.press('?');
+  await page.waitForSelector('#sheet:not([hidden])');
+  assert(
+    (await page.locator('#sheet-title').textContent()) === 'Οδηγός χρήσης',
+    'keyboard ? opens the help guide',
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#sheet', { state: 'hidden' });
+  await page.keyboard.press('2');
+  assert(
+    await page.locator('.mode-btn[data-mode="window"]').evaluate((b) => b.classList.contains('active')),
+    'keyboard 2 selects W/L mode',
+  );
+  await page.keyboard.press('i');
+  assert(
+    await page.locator('#invert-btn').evaluate((b) => b.classList.contains('active')),
+    'keyboard i toggles invert',
+  );
+  await page.keyboard.press('i');
+  await page.keyboard.press('1');
+  assert(
+    await page.locator('.mode-btn[data-mode="scroll"]').evaluate((b) => b.classList.contains('active')),
+    'keyboard 1 returns to scroll mode',
+  );
+
   // --- English UI switch ---
   await page.locator('#lang-btn').click();
   await page.waitForTimeout(300);
