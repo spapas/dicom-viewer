@@ -697,6 +697,31 @@ try {
     assert(report.hasImage && report.hasDistance, 'print report includes annotated image and measurements');
     await page.evaluate(() => document.querySelectorAll('iframe').forEach((f) => f.remove()));
 
+    // --- Doctor package (ZIP) + measurement history ---
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const [pkgDownload] = await Promise.all([
+      page.waitForEvent('download', { timeout: 15000 }),
+      page.locator('#export-package-btn').click(),
+    ]);
+    const pkgBytes = await readFile(await pkgDownload.path());
+    assert(
+      pkgDownload.suggestedFilename().endsWith('.zip') &&
+        pkgBytes.length > 1000 &&
+        pkgBytes[0] === 0x50 &&
+        pkgBytes[1] === 0x4b,
+      `doctor ZIP package downloads (${pkgBytes.length} bytes)`,
+    );
+    await page.locator('#export-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    await page.locator('#export-timeline-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const timelineRows = await page.locator('.timeline-row').count();
+    assert(timelineRows >= 1, `measurement history records the export (${timelineRows} row)`);
+    console.log('ok - doctor ZIP package and measurement history');
+    await page.locator('#sheet-close').click();
+    await page.waitForSelector('#sheet', { state: 'hidden' });
+
     // --- Measurement list sheet: list + delete individual ---
     await page.locator('#measure-list-btn').click();
     await page.waitForSelector('#sheet:not([hidden])');
@@ -765,8 +790,24 @@ try {
         /128 × 128/.test(infoState.body),
       'study info sheet shows exam details',
     );
+    await page.locator('#study-notes').fill('Ερώτηση για τον γιατρό');
     await page.locator('#sheet-close').click();
     await page.waitForSelector('#sheet', { state: 'hidden' });
+    const noteSaved = await page.evaluate(() => (localStorage.getItem('dicomViewerNotes') || '').includes('Ερώτηση'));
+    assert(noteSaved, 'exam notes are saved locally');
+
+    // --- Guide sheet + privacy toggle ---
+    await page.locator('#guide-btn').click();
+    await page.waitForSelector('#sheet:not([hidden])');
+    const guideTitle = await page.locator('#sheet-title').textContent();
+    const guideCards = await page.locator('.guide-step').count();
+    assert(guideTitle === 'Ξεναγός για μη-γιατρούς' && guideCards === 5, 'plain-language guide sheet opens with 5 steps');
+    await page.locator('#sheet-close').click();
+    await page.waitForSelector('#sheet', { state: 'hidden' });
+    await page.locator('#privacy-btn').click();
+    assert(await page.evaluate(() => document.body.classList.contains('privacy-mode')), 'privacy mode blurs patient info');
+    await page.locator('#privacy-btn').click();
+    assert(!(await page.evaluate(() => document.body.classList.contains('privacy-mode'))), 'privacy mode toggles off');
 
     // --- HU probe on long press ---
     await page.locator('.mode-btn[data-mode="scroll"]').click();

@@ -97,7 +97,11 @@ Files stay on your device — nothing is uploaded anywhere.
 - **JSON** export: measurements and ROI statistics.
 - **Print / PDF** summary: exam info + annotated image + measurements table, opened in the browser print dialog.
 - **Rotation video (WebM)**: in 3D, records one full 360° spin of the current engine to a `.webm` file (via `canvas.captureStream` + `MediaRecorder`).
-- **3D surface STL / OBJ**: in the Surface engine, downloads the iso-surface mesh in millimetres — binary **STL** or indexed **OBJ** (vertices, smooth normals, outward faces) — ready for 3D printing/slicers.
+- **3D surface STL / OBJ**: in the Surface engine, downloads the iso-surface mesh in **mm or cm** (unit selector) — binary **STL** or indexed **OBJ** (vertices, smooth normals, outward faces) — ready for 3D printing/slicers.
+- **Doctor package (ZIP)**: bundles the annotated image, measurements JSON (incl. exam notes) and a README; also records the export in a local **measurement history** sheet.
+- **Exam notes** (study info sheet) and a **measurement history** sheet are kept in `localStorage`.
+- **Guide for non-doctors** button: 5 plain-language cards (what series are, moving around, bright/dark, measurements, what to ask your doctor).
+- **Privacy mode** button blurs patient name/study description on screen.
 - **Share image** via the native share sheet where supported. The export sheet warns when the study carries patient details.
 
 ### PWA

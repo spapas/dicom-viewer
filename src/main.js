@@ -11,6 +11,7 @@ import { createMipView } from './mip.js';
 import { createGpuView } from './gpu3d.js';
 import { createMesh3dView } from './mesh3d.js';
 import { wadors } from '@cornerstonejs/dicom-image-loader';
+import { zipSync, strToU8 } from 'fflate';
 import { registerSW } from 'virtual:pwa-register';
 
 const TOAST_MS = 2800;
@@ -53,6 +54,12 @@ const SPIN_VIDEO_MS = 3600;
 const VIDEO_FPS = 30;
 const VIDEO_BPS = 8_000_000;
 let mipEngine = loadMipEngine();
+const NOTES_KEY = 'dicomViewerNotes';
+const TIMELINE_KEY = 'dicomViewerTimeline';
+const TIMELINE_MAX = 60;
+const PRIVACY_KEY = 'dicomViewerPrivacy';
+let privacyOn = false;
+let meshExportScale = 1;
 
 function loadMipEngine() {
   try {
@@ -174,6 +181,8 @@ const els = {
   themeBtn: $('theme-btn'),
   installBtn: $('install-btn'),
   focusBtn: $('focus-btn'),
+  guideBtn: $('guide-btn'),
+  privacyBtn: $('privacy-btn'),
   mipZoomIn: $('mip-zoom-in'),
   mipZoomOut: $('mip-zoom-out'),
   mipResetBtn: $('mip-reset-btn'),
@@ -947,7 +956,142 @@ function openStudyInfoSheet() {
       list.append(dt, dd);
     }
     body.append(list);
+    const notesField = document.createElement('label');
+    notesField.className = 'notes-field';
+    notesField.textContent = t('info.notes');
+    const notes = document.createElement('textarea');
+    notes.id = 'study-notes';
+    notes.placeholder = t('info.notesPlaceholder');
+    notes.value = loadExamNotes(series);
+    notes.addEventListener('input', () => saveExamNotes(series, notes.value));
+    notesField.append(notes);
+    body.append(notesField);
   });
+}
+
+function examKey(series) {
+  return [series?.patientId || series?.patientName || 'exam', series?.studyDate || '', series?.studyDescription || ''].join('|');
+}
+
+function loadExamNotes(series) {
+  try {
+    const map = JSON.parse(localStorage.getItem(NOTES_KEY) || '{}');
+    return map[examKey(series)] || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveExamNotes(series, text) {
+  try {
+    const map = JSON.parse(localStorage.getItem(NOTES_KEY) || '{}');
+    if (text.trim()) {
+      map[examKey(series)] = text;
+    } else {
+      delete map[examKey(series)];
+    }
+    localStorage.setItem(NOTES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadTimeline() {
+  try {
+    const list = JSON.parse(localStorage.getItem(TIMELINE_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordTimeline(series, measurements) {
+  if (!series || !measurements.length) {
+    return;
+  }
+  const patient = series.patientId || series.patientName || '';
+  const entry = {
+    patient,
+    date: series.studyDate || '',
+    study: series.studyDescription || '',
+    createdAt: Date.now(),
+    items: measurements.map((m) => ({ type: m.type, value: m.value ?? m.text ?? '' })),
+  };
+  try {
+    const key = `${patient}|${entry.date}|${entry.study}`;
+    const list = loadTimeline().filter((item) => `${item.patient}|${item.date}|${item.study}` !== key);
+    list.push(entry);
+    list.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.createdAt - b.createdAt);
+    localStorage.setItem(TIMELINE_KEY, JSON.stringify(list.slice(-TIMELINE_MAX)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function openTimelineSheet() {
+  openSheet(t('timeline.sheet'), (body) => {
+    const series = state.seriesList[state.activeSeries];
+    const patient = series?.patientId || series?.patientName || '';
+    const entries = loadTimeline().filter((entry) => !patient || entry.patient === patient);
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+    const who = document.createElement('p');
+    who.className = 'open-hint';
+    who.textContent = t('timeline.patient', { name: patient || t('unknown.patient') });
+    wrap.append(who);
+    if (!entries.length) {
+      const empty = document.createElement('p');
+      empty.className = 'glossary-empty';
+      empty.textContent = t('timeline.empty');
+      wrap.append(empty);
+    }
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'timeline-row';
+      const date = document.createElement('span');
+      date.className = 'timeline-date';
+      date.textContent = [formatDate(entry.date), entry.study].filter(Boolean).join(' · ');
+      const items = document.createElement('span');
+      items.textContent = entry.items.map((item) => `${t(`measure.${item.type}`)}: ${item.value}`).join(' | ');
+      row.append(date, items);
+      wrap.append(row);
+    }
+    body.append(wrap);
+  });
+}
+
+function openGuideSheet() {
+  openSheet(t('guide.sheet'), (body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+    const intro = document.createElement('p');
+    intro.className = 'open-hint';
+    intro.textContent = t('guide.intro');
+    wrap.append(intro);
+    for (let step = 1; step <= 5; step++) {
+      const card = document.createElement('div');
+      card.className = 'guide-step';
+      const title = document.createElement('h3');
+      title.textContent = t(`guide.step${step}.title`);
+      const text = document.createElement('p');
+      text.textContent = t(`guide.step${step}.text`);
+      card.append(title, text);
+      wrap.append(card);
+    }
+    body.append(wrap);
+  });
+}
+
+function applyPrivacy(on) {
+  privacyOn = Boolean(on);
+  document.body.classList.toggle('privacy-mode', privacyOn);
+  els.privacyBtn.classList.toggle('active', privacyOn);
+  els.privacyBtn.setAttribute('aria-pressed', String(privacyOn));
+  try {
+    localStorage.setItem(PRIVACY_KEY, privacyOn ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function openMeasureManagerSheet() {
@@ -2620,23 +2764,34 @@ function exportSurfaceStl() {
   }
   const { positions, indices } = mesh;
   const tris = indices.length / 3;
+  const s = meshExportScale;
   const buffer = new ArrayBuffer(84 + tris * 50);
   const view = new DataView(buffer);
+  const header = `DICOM viewer surface (${s === 1 ? 'mm' : 'cm'})`;
+  for (let i = 0; i < header.length && i < 79; i++) {
+    view.setUint8(i, header.charCodeAt(i));
+  }
   view.setUint32(80, tris, true);
   let offset = 84;
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t] * 3;
     const b = indices[t + 1] * 3;
     const c = indices[t + 2] * 3;
-    const ax = positions[a];
-    const ay = positions[a + 1];
-    const az = positions[a + 2];
-    const ux = positions[b] - ax;
-    const uy = positions[b + 1] - ay;
-    const uz = positions[b + 2] - az;
-    const vx = positions[c] - ax;
-    const vy = positions[c + 1] - ay;
-    const vz = positions[c + 2] - az;
+    const ax = positions[a] * s;
+    const ay = positions[a + 1] * s;
+    const az = positions[a + 2] * s;
+    const bx = positions[b] * s;
+    const by = positions[b + 1] * s;
+    const bz = positions[b + 2] * s;
+    const cx = positions[c] * s;
+    const cy = positions[c + 1] * s;
+    const cz = positions[c + 2] * s;
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
     let nx = uy * vz - uz * vy;
     let ny = uz * vx - ux * vz;
     let nz = ux * vy - uy * vx;
@@ -2650,17 +2805,20 @@ function exportSurfaceStl() {
     view.setFloat32(offset + 12, ax, true);
     view.setFloat32(offset + 16, ay, true);
     view.setFloat32(offset + 20, az, true);
-    view.setFloat32(offset + 24, positions[b], true);
-    view.setFloat32(offset + 28, positions[b + 1], true);
-    view.setFloat32(offset + 32, positions[b + 2], true);
-    view.setFloat32(offset + 36, positions[c], true);
-    view.setFloat32(offset + 40, positions[c + 1], true);
-    view.setFloat32(offset + 44, positions[c + 2], true);
+    view.setFloat32(offset + 24, bx, true);
+    view.setFloat32(offset + 28, by, true);
+    view.setFloat32(offset + 32, bz, true);
+    view.setFloat32(offset + 36, cx, true);
+    view.setFloat32(offset + 40, cy, true);
+    view.setFloat32(offset + 44, cz, true);
     view.setUint16(offset + 48, 0, true);
     offset += 50;
   }
   const series = state.seriesList[state.activeSeries];
-  downloadBlob(new Blob([buffer], { type: 'model/stl' }), `dicom-3d-${series?.patientId || 'surface'}.stl`);
+  downloadBlob(
+    new Blob([buffer], { type: 'model/stl' }),
+    `dicom-3d-${series?.patientId || 'surface'}${s === 1 ? '' : '-cm'}.stl`,
+  );
 }
 
 // Wavefront OBJ with shared vertices, smooth normals and outward faces.
@@ -2670,9 +2828,10 @@ function exportSurfaceObj() {
     return;
   }
   const { positions, normals, indices } = mesh;
-  const lines = ['# DICOM viewer 3D surface (mm)', 'o surface'];
+  const s = meshExportScale;
+  const lines = [`# DICOM viewer 3D surface (${s === 1 ? 'mm' : 'cm'})`, 'o surface'];
   for (let i = 0; i < positions.length; i += 3) {
-    lines.push(`v ${positions[i].toFixed(3)} ${positions[i + 1].toFixed(3)} ${positions[i + 2].toFixed(3)}`);
+    lines.push(`v ${(positions[i] * s).toFixed(3)} ${(positions[i + 1] * s).toFixed(3)} ${(positions[i + 2] * s).toFixed(3)}`);
   }
   for (let i = 0; i < normals.length; i += 3) {
     lines.push(`vn ${normals[i].toFixed(4)} ${normals[i + 1].toFixed(4)} ${normals[i + 2].toFixed(4)}`);
@@ -2684,7 +2843,10 @@ function exportSurfaceObj() {
     lines.push(`f ${a}//${a} ${b}//${b} ${c}//${c}`);
   }
   const series = state.seriesList[state.activeSeries];
-  downloadBlob(new Blob([lines.join('\n')], { type: 'text/plain' }), `dicom-3d-${series?.patientId || 'surface'}.obj`);
+  downloadBlob(
+    new Blob([lines.join('\n')], { type: 'text/plain' }),
+    `dicom-3d-${series?.patientId || 'surface'}${s === 1 ? '' : '-cm'}.obj`,
+  );
 }
 
 function ellipsizeText(ctx, text, maxWidth) {
@@ -3020,21 +3182,19 @@ function collectMeasurements() {
   }));
 }
 
-function exportMeasurementsJson() {
+function buildMeasurementsPayload() {
   const measurements = collectMeasurements();
   const rois = state.mpr ? [] : state.rois;
-  if (!measurements.length && !rois.length) {
-    showToast(t('export.noMeasurements'));
-    return;
-  }
   const series = state.seriesList[state.activeSeries];
-  const payload = {
+  return {
     exportedAt: new Date().toISOString(),
     patient: series?.patientName || '',
     patientId: series?.patientId || '',
     studyDate: series?.studyDate || '',
+    studyDescription: series?.studyDescription || '',
     series: { modality: series?.modality || '', description: series?.description || '' },
     view: state.mpr ? 'MPR' : state.mip ? '3D MIP' : 'stack',
+    notes: loadExamNotes(series),
     measurements: measurements.map((m) => ({
       type: m.type,
       value: m.text,
@@ -3053,9 +3213,50 @@ function exportMeasurementsJson() {
       ...roi.stats,
     })),
   };
+}
+
+function exportMeasurementsJson() {
+  const payload = buildMeasurementsPayload();
+  if (!payload.measurements.length && !payload.rois.length) {
+    showToast(t('export.noMeasurements'));
+    return;
+  }
+  recordTimeline(state.seriesList[state.activeSeries], payload.measurements);
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const stamp = (series?.studyDate || '').replace(/[^\d]/g, '') || 'export';
+  const stamp = (payload.studyDate || '').replace(/[^\d]/g, '') || 'export';
   downloadBlob(blob, `dicom_measurements_${stamp}.json`);
+}
+
+// ZIP bundle for a doctor visit: annotated image + measurements JSON + notes + readme.
+async function exportDoctorPackage() {
+  const result = await buildExportPng();
+  if (!result) {
+    showToast(t('toast.packageEmpty'));
+    return;
+  }
+  const series = state.seriesList[state.activeSeries];
+  const payload = buildMeasurementsPayload();
+  recordTimeline(series, payload.measurements);
+  const notes = loadExamNotes(series);
+  const readme = [
+    t('report.title'),
+    `${series?.patientName ?? ''} ${series?.patientId ?? ''}`.trim(),
+    [formatDate(series?.studyDate), series?.modality, series?.description].filter(Boolean).join(' · '),
+    '',
+    `${t('info.notes')}:`,
+    notes || '—',
+    '',
+    t('report.disclaimer'),
+  ].join('\n');
+  const files = {
+    [result.filename]: new Uint8Array(await result.blob.arrayBuffer()),
+    'measurements.json': strToU8(JSON.stringify(payload, null, 2)),
+    'notes.txt': strToU8(notes || ''),
+    'README.txt': strToU8(readme),
+  };
+  const zipped = zipSync(files);
+  const stamp = (series?.studyDate || '').replace(/[^\d]/g, '') || 'export';
+  downloadBlob(new Blob([zipped], { type: 'application/zip' }), `dicom_package_${stamp}.zip`);
 }
 
 // Printable summary (patient/series info + annotated image + measurements table).
@@ -3116,6 +3317,8 @@ async function printReport() {
         .map((row) => `<tr>${row.map((cell, index) => (index === 1 ? `<td><strong>${esc(cell)}</strong></td>` : `<td>${esc(cell)}</td>`)).join('')}</tr>`)
         .join('')}</tbody></table>`
     : `<p class="empty">${esc(t('report.empty'))}</p>`;
+  const notes = loadExamNotes(series);
+  const notesHtml = notes ? `<h2>${esc(t('info.notes'))}</h2><p>${esc(notes)}</p>` : '';
   const generated = new Date().toLocaleString(getLang() === 'el' ? 'el-GR' : 'en-GB');
   const html = `<!doctype html><html lang="${getLang()}"><head><meta charset="utf-8"><title>${esc(t('report.title'))}</title><style>
     body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#111827;margin:0;padding:16px;}
@@ -3132,6 +3335,7 @@ async function printReport() {
     ${imageUrl ? `<div class="shot"><img src="${imageUrl}" alt=""></div>` : ''}
     <h2>${esc(t('report.measurements'))}</h2>
     ${tableHtml}
+    ${notesHtml}
     <p class="foot">${esc(t('report.disclaimer'))} · ${esc(t('report.generated'))}: ${esc(generated)}</p>
   </body></html>`;
 
@@ -3211,6 +3415,25 @@ function openExportSheet() {
       });
     });
     wrap.append(png, json, print);
+    const pack = document.createElement('button');
+    pack.type = 'button';
+    pack.id = 'export-package-btn';
+    pack.className = 'ghost-btn';
+    pack.textContent = t('export.package');
+    pack.addEventListener('click', () => {
+      closeSheet();
+      exportDoctorPackage().catch((error) => {
+        console.error(error);
+        showToast(t('export.error'));
+      });
+    });
+    const timeline = document.createElement('button');
+    timeline.type = 'button';
+    timeline.id = 'export-timeline-btn';
+    timeline.className = 'ghost-btn';
+    timeline.textContent = t('export.timeline');
+    timeline.addEventListener('click', openTimelineSheet);
+    wrap.append(pack, timeline);
 
     if (state.mip) {
       const video = document.createElement('button');
@@ -3229,6 +3452,19 @@ function openExportSheet() {
     }
 
     if (state.mip?.engine === 'mesh') {
+      const unitLabel = document.createElement('label');
+      unitLabel.className = 'export-unit';
+      unitLabel.textContent = t('export.unit');
+      const unitSelect = document.createElement('select');
+      unitSelect.id = 'export-unit-select';
+      for (const unit of ['mm', 'cm']) {
+        const option = document.createElement('option');
+        option.value = unit;
+        option.textContent = unit;
+        unitSelect.append(option);
+      }
+      unitLabel.append(unitSelect);
+      wrap.append(unitLabel);
       for (const [id, labelKey, handler] of [
         ['export-stl-btn', 'export.stl', exportSurfaceStl],
         ['export-obj-btn', 'export.obj', exportSurfaceObj],
@@ -3239,6 +3475,7 @@ function openExportSheet() {
         meshBtn.className = 'ghost-btn';
         meshBtn.textContent = t(labelKey);
         meshBtn.addEventListener('click', () => {
+          meshExportScale = unitSelect.value === 'cm' ? 0.1 : 1;
           closeSheet();
           try {
             handler();
@@ -4313,6 +4550,8 @@ function bindUi() {
   els.themeBtn.addEventListener('click', cycleTheme);
   els.focusBtn.addEventListener('click', () => setFocusMode(true));
   els.focusExit.addEventListener('click', () => setFocusMode(false));
+  els.guideBtn.addEventListener('click', openGuideSheet);
+  els.privacyBtn.addEventListener('click', () => applyPrivacy(!privacyOn));
 
   els.measureListBtn.addEventListener('click', openMeasureManagerSheet);
   els.measureUndoBtn.addEventListener('click', undoLast);
@@ -4462,6 +4701,11 @@ async function boot() {
   applyStaticTranslations();
   els.mipEngineSelect.value = mipEngine;
   applyTheme();
+  try {
+    applyPrivacy(localStorage.getItem(PRIVACY_KEY) === '1');
+  } catch {
+    applyPrivacy(false);
+  }
   window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
     if (themeMode === 'auto') {
       applyTheme();

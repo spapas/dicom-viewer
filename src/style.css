@@ -1484,6 +1484,84 @@ body.mpr-mode #overlay-bl {
   color: #04211d;
 }
 
+body.privacy-mode #patient-name,
+body.privacy-mode #study-desc {
+  filter: blur(5px);
+}
+
+.guide-step {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--chrome-2);
+}
+
+.guide-step h3 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+}
+
+.guide-step p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.notes-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.notes-field textarea {
+  min-height: 84px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--chrome-2);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.export-unit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.export-unit select {
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--chrome-2);
+  color: var(--text);
+  font: inherit;
+}
+
+.timeline-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 0.8rem;
+}
+
+.timeline-date {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
 .recent-list {
   display: flex;
   flex-direction: column;
