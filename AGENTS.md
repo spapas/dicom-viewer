@@ -12,6 +12,8 @@ npm run preview      # serve dist/
 npm run icons        # regenerate PWA icons (no dependencies)
 npm run test:unit    # node scripts/test-dicom.mjs && node scripts/test-glossary.mjs
 node scripts/smoke.mjs <sample-dir> [shot-dir]   # headless Playwright Chromium smoke test
+npm run test:visual -- <sample-dir>              # visual regression + image-quality baselines
+node scripts/visual-check.mjs <sample-dir> [--update]  # canvas visual regression + image-quality metrics (needs CT_small.dcm + series24/)
 node scripts/make-test-series.mjs <source.dcm> <out-dir> [count]  # synthetic multi-slice series
 node scripts/pack-folder.mjs <source-root> <out-dir> [level]      # clean per-exam zips from disc exports
 ```
@@ -126,6 +128,13 @@ Single `state` object: `seriesList`, `cards`, `activeSeries`, `gestures`, `loadT
 The smoke test (390×844 phone viewport, `isMobile`, `hasTouch`) asserts, among others:
 - thumbnails/filmstrip layout (`panelTop >= vpBottom`, compact height), slider drag/tap/touch, W/L drag/reset, zoom/pinch, W/L bone preset, manual W/L inputs, side-by-side comparison (pick multi-slice second series, pane renders with label/overlay, synced manual W/L, scroll from second pane, close), measurements (distance/angle/ellipse ROI labels & stats), undo (restores deleted, removes ROI), redo (restores ROI), clear, measure list delete, export JSON fields (`measurements`, `rois`), annotated PNG validity, print iframe contents, HU probe (CT), cine fps cycling, focus mode exit, theme cycle + auto resolution, MPR labels/crosshair/W-L/measurements/export, 3D render/rotate/W-L/style toggle/zoom/spin/engine switching (Classic → GPU → Surface → Classic), 3D transfer preset change, clip panel open/slider/axis cycle, MIP slab slider, rotation video webm download, recent exam listed in open menu, Surface STL (header triangle count + byte size) and OBJ (v/vn/f lines) downloads, PACS sheet fields, keyboard shortcuts, English switch + glossary explanation, close/reopen folder flow, and zero console errors.
 - Keep selectors/classes asserted there stable or update the test carefully.
+
+## Visual regression (`scripts/visual-check.mjs`)
+
+- Captures canvas-only PNGs (no UI text): `mobile-stack-ct`, `mobile-stack-series24`, `mobile-mpr-axial`, `mobile-3d-gpu-volume`, `mobile-3d-gpu-mip`, `mobile-3d-mesh` (mobile context: 390×844, dpr 2.5, coarse pointer) and `desktop-3d-gpu-volume`, `desktop-3d-gpu-mip` (desktop context: 900×640, dpr 1, fine pointer → exercises the adaptive full-grid + 4-sample AA path). Baselines live in `scripts/visual-baselines/` (synthetic/public sample images only — never add patient data).
+- Per image it checks **quality metrics** (`litFrac`, luminance `std`, dominant 16-level bucket share) to catch all-black/flat-colour regressions like the old missing-`+0.5` GPU slab bug, then compares against the baseline in-browser via `createImageBitmap` + canvas (`meanDiff ≤ 4`, `diffFrac ≤ 4%` at channel diff > 24; size must match). This runs locally, not in CI.
+- After an intentional rendering change, regenerate with `--update` and inspect the new baselines. `resetProperties()` / font rendering never affect these screenshots because only canvases are captured.
+- Real-device and clinical validation are still manual/out of scope; this tooling catches regressions, not diagnostic correctness.
 
 ## Change recipes & gotchas
 

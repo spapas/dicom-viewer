@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "icons": "node scripts/make-icons.mjs",
     "test:unit": "node scripts/test-dicom.mjs && node scripts/test-glossary.mjs",
-    "test:smoke": "node scripts/smoke.mjs"
+    "test:smoke": "node scripts/smoke.mjs",
+    "test:visual": "node scripts/visual-check.mjs"
   },
   "dependencies": {
     "@cornerstonejs/core": "^5.29.8",
