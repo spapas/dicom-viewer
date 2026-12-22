@@ -138,6 +138,11 @@ const els = {
   viewport: $('viewport'),
   measureLayer: $('measure-layer'),
   mprView: $('mpr-view'),
+  compareView: $('compare-view'),
+  compareLabel: $('compare-label'),
+  compareOverlay: $('compare-overlay'),
+  compareClose: $('compare-close'),
+  compareBtn: $('compare-btn'),
   mipView: $('mip-view'),
   mipStyleBtn: $('mip-style-btn'),
   mipEngineSelect: $('mip-engine-select'),
@@ -219,6 +224,8 @@ const state = {
   mipStyle: 'volume',
   mipPreset: 'auto',
   mipClip: { axis: 2, cut: 0 },
+  compare: { active: false, index: -1 },
+  compareGestures: null,
   inverted: false,
   cineFps: 0,
   cineTimer: null,
@@ -248,6 +255,12 @@ function renderOverlay() {
     updateMipOverlays();
     return;
   }
+  if (isComparing()) {
+    if (activeSide === 'main') {
+      syncCompareFromMain();
+    }
+    updateCompareOverlay();
+  }
   const view = viewer.getState();
   els.counter.textContent = view.total ? `${view.index + 1} / ${view.total}` : '0 / 0';
   els.windowInfo.textContent = `W ${Math.round(view.width)}  L ${Math.round(view.level)}`;
@@ -262,6 +275,270 @@ function renderOverlay() {
     hideProbe();
   }
   renderMeasurements();
+}
+
+/* ---------- Side-by-side comparison ---------- */
+
+// Sync flows strictly from the pane being interacted with (activeSide) to the other,
+// so compare/main render events cannot ping-pong updates.
+let activeSide = 'main';
+let camBaseMain = null;
+let camBaseCompare = null;
+let camSourceSize = { w: 1, h: 1 };
+const WINDOW_SYNC_EPSILON = 0.5;
+
+function isComparing() {
+  return state.compare.active && viewer.isCompareReady();
+}
+
+function comparableIndex(index, fromTotal, toTotal) {
+  if (toTotal <= 1 || fromTotal <= 1) {
+    return 0;
+  }
+  return Math.round((index / (fromTotal - 1)) * (toTotal - 1));
+}
+
+function updateCompareOverlay() {
+  if (!isComparing()) {
+    return;
+  }
+  const series = state.seriesList[state.compare.index];
+  if (series) {
+    els.compareLabel.textContent = [formatDate(series.studyDate), series.modality, series.description]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  const cmp = viewer.compareGetState();
+  els.compareOverlay.textContent = cmp.total
+    ? `${cmp.index + 1} / ${cmp.total} · W ${Math.round(cmp.width)}  L ${Math.round(cmp.level)}`
+    : '';
+}
+
+function syncCompareFromMain() {
+  if (!isComparing()) {
+    return;
+  }
+  const main = viewer.getState();
+  const cmp = viewer.compareGetState();
+  if (!cmp.total || !main.total) {
+    return;
+  }
+  const target = comparableIndex(main.index, main.total, cmp.total);
+  if (target !== cmp.index) {
+    viewer.compareSetSlice(target);
+  }
+  if (
+    Math.abs(cmp.width - main.width) > WINDOW_SYNC_EPSILON ||
+    Math.abs(cmp.level - main.level) > WINDOW_SYNC_EPSILON
+  ) {
+    viewer.compareSetWindow(main.width, main.level);
+  }
+}
+
+function syncMainFromCompare() {
+  if (!isComparing()) {
+    return;
+  }
+  const cmp = viewer.compareGetState();
+  const main = viewer.getState();
+  if (!cmp.total || !main.total) {
+    return;
+  }
+  const target = comparableIndex(cmp.index, cmp.total, main.total);
+  if (target !== main.index) {
+    viewer.setSlice(target);
+  }
+  if (
+    Math.abs(main.width - cmp.width) > WINDOW_SYNC_EPSILON ||
+    Math.abs(main.level - cmp.level) > WINDOW_SYNC_EPSILON
+  ) {
+    viewer.setWindow(cmp.width, cmp.level);
+  }
+}
+
+function onCompareChange() {
+  if (!isComparing()) {
+    return;
+  }
+  if (activeSide === 'compare') {
+    syncMainFromCompare();
+  }
+  updateCompareOverlay();
+}
+
+// Gesture targets: whichever pane is touched drives synced scroll / W/L / camera.
+function makeMainTarget() {
+  return {
+    snapshotCamera() {
+      activeSide = 'main';
+      camBaseMain = viewer.snapshotCamera();
+      camSourceSize = { w: Math.max(1, els.viewport.clientWidth), h: Math.max(1, els.viewport.clientHeight) };
+      camBaseCompare = isComparing() ? viewer.compareSnapshotCamera() : null;
+      return camBaseMain;
+    },
+    getWindow() {
+      activeSide = 'main';
+      return viewer.getWindow();
+    },
+    setWindow(width, level) {
+      activeSide = 'main';
+      viewer.setWindow(width, level);
+    },
+    scrollBy(delta) {
+      activeSide = 'main';
+      viewer.scrollBy(delta);
+    },
+    applyCamera(_base, zoomFactor = 1, panX = 0, panY = 0) {
+      activeSide = 'main';
+      viewer.applyCamera(camBaseMain, zoomFactor, panX, panY);
+      if (!camBaseCompare || !isComparing()) {
+        return;
+      }
+      const rect = els.compareView.getBoundingClientRect();
+      const rx = rect.width / camSourceSize.w;
+      const ry = rect.height / camSourceSize.h;
+      viewer.compareApplyCamera(camBaseCompare, zoomFactor, panX * rx, panY * ry);
+    },
+  };
+}
+
+function makeCompareTarget() {
+  return {
+    snapshotCamera() {
+      activeSide = 'compare';
+      camBaseCompare = viewer.compareSnapshotCamera();
+      const rect = els.compareView.getBoundingClientRect();
+      camSourceSize = { w: Math.max(1, rect.width), h: Math.max(1, rect.height) };
+      camBaseMain = viewer.snapshotCamera();
+      return camBaseCompare;
+    },
+    getWindow() {
+      activeSide = 'compare';
+      return viewer.compareGetWindow();
+    },
+    setWindow(width, level) {
+      activeSide = 'compare';
+      viewer.compareSetWindow(width, level);
+    },
+    scrollBy(delta) {
+      activeSide = 'compare';
+      viewer.compareScrollBy(delta);
+    },
+    applyCamera(_base, zoomFactor = 1, panX = 0, panY = 0) {
+      activeSide = 'compare';
+      viewer.compareApplyCamera(camBaseCompare, zoomFactor, panX, panY);
+      if (!camBaseMain) {
+        return;
+      }
+      const rect = els.viewport.getBoundingClientRect();
+      const rx = rect.width / camSourceSize.w;
+      const ry = rect.height / camSourceSize.h;
+      viewer.applyCamera(camBaseMain, zoomFactor, panX * rx, panY * ry);
+    },
+  };
+}
+
+async function startCompare(index) {
+  const series = state.seriesList[index];
+  if (!series || index === state.activeSeries) {
+    showToast(t('toast.compareNeeds'));
+    return;
+  }
+  stopCine();
+  if (state.mpr) {
+    exitMpr(true);
+  }
+  if (state.mip) {
+    exitMip(true);
+  }
+  if (state.measureMode || state.roiMode) {
+    selectMode(Mode.SCROLL);
+  }
+  activeSide = 'main';
+  state.compare.active = true;
+  state.compare.index = index;
+  document.body.classList.add('compare-mode');
+  els.compareView.hidden = false;
+  els.compareBtn.classList.add('active');
+  els.compareBtn.setAttribute('aria-pressed', 'true');
+  try {
+    viewer.enableCompare();
+    await viewer.showCompareSeries(series.imageIds);
+  } catch (error) {
+    console.error(error);
+    showToast(t('toast.readError'));
+    exitCompare();
+    return;
+  }
+  els.compareView.hidden = false;
+  state.compareGestures?.setMode(state.mode);
+  state.compareGestures?.setEnabled(!state.measureMode && !state.roiMode);
+  viewer.compareSetInvert(viewer.getInvert());
+  syncCompareFromMain();
+  updateCompareOverlay();
+}
+
+function exitCompare() {
+  if (!state.compare.active && !viewer.isCompareReady()) {
+    return;
+  }
+  state.compare.active = false;
+  state.compare.index = -1;
+  state.compareGestures?.setEnabled(false);
+  document.body.classList.remove('compare-mode');
+  els.compareView.hidden = true;
+  els.compareBtn.classList.remove('active');
+  els.compareBtn.setAttribute('aria-pressed', 'false');
+  viewer.disableCompare();
+  activeSide = 'main';
+}
+
+function openCompareSheet() {
+  if (state.activeSeries < 0) {
+    showToast(t('toast.noStudy'));
+    return;
+  }
+  const others = state.seriesList.filter((_, index) => index !== state.activeSeries);
+  if (!others.length) {
+    showToast(t('toast.compareNeeds'));
+    return;
+  }
+  openSheet(t('compare.sheet'), (body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'open-menu';
+    for (let index = 0; index < state.seriesList.length; index++) {
+      if (index === state.activeSeries) {
+        continue;
+      }
+      const series = state.seriesList[index];
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost-btn compare-pick';
+      button.dataset.series = String(index);
+      button.dataset.count = String(series.imageCount ?? series.instances?.length ?? 0);
+      button.textContent = [
+        formatDate(series.studyDate),
+        series.modality,
+        series.description || t('default.series'),
+        `(${series.imageCount ?? series.instances?.length ?? 0})`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      button.addEventListener('click', () => {
+        closeSheet();
+        startCompare(index).catch((error) => {
+          console.error(error);
+          showToast(t('toast.readError'));
+        });
+      });
+      wrap.append(button);
+    }
+    const hint = document.createElement('p');
+    hint.className = 'open-hint';
+    hint.textContent = t('compare.hint');
+    wrap.append(hint);
+    body.append(wrap);
+  });
 }
 
 /* ---------- Right-side slice scrubber ---------- */
@@ -316,10 +593,12 @@ function applyPendingSlice() {
   }
   const target = state.slicePending;
   state.slicePending = null;
+  activeSide = 'main';
   viewer.setSlice(target);
 }
 
 function previewSlice(zeroBased, total) {
+  activeSide = 'main';
   positionSliceThumb(zeroBased, total);
   els.sliceSlider.dataset.index = String(zeroBased);
   els.sliceSlider.setAttribute('aria-valuenow', String(zeroBased + 1));
@@ -1357,6 +1636,7 @@ function applyWindow(width, level) {
     updateMipOverlays();
     return;
   }
+  activeSide = 'main';
   viewer.setWindow(width, level);
 }
 
@@ -1476,6 +1756,9 @@ function toggleInvertAction() {
     state.mip.setInvert(state.inverted);
   } else {
     state.inverted = viewer.toggleInvert();
+    if (isComparing()) {
+      viewer.compareSetInvert(state.inverted);
+    }
   }
   syncInvertButton();
 }
@@ -1522,6 +1805,7 @@ function setCine(fps) {
     if (view.total <= 1) {
       return;
     }
+    activeSide = 'main';
     viewer.setSlice(view.index >= view.total - 1 ? 0 : view.index + 1);
   }, Math.round(1000 / fps));
 }
@@ -1752,6 +2036,9 @@ function enterMpr() {
   }
   stopCine();
   hideProbe();
+  if (state.compare.active) {
+    exitCompare();
+  }
   if (state.mip) {
     teardownMip();
   }
@@ -2105,6 +2392,9 @@ function enterMip() {
   }
   stopCine();
   hideProbe();
+  if (state.compare.active) {
+    exitCompare();
+  }
   if (state.mpr) {
     teardownMpr();
   }
@@ -3270,6 +3560,9 @@ async function selectSeries(index, token = state.loadToken) {
   if (!series) {
     return;
   }
+  if (state.compare.active) {
+    exitCompare();
+  }
 
   state.activeSeries = index;
   markActiveCard(index);
@@ -3303,6 +3596,7 @@ async function selectSeries(index, token = state.loadToken) {
 
 function resetInteraction() {
   stopCine();
+  exitCompare();
   teardownMpr();
   teardownMip();
   state.measureMode = null;
@@ -3499,6 +3793,7 @@ function selectMode(mode) {
     return;
   }
   state.mode = mode;
+  activeSide = 'main';
   syncModeButtons();
   hideProbe();
   cancelProbeHold();
@@ -3510,6 +3805,7 @@ function selectMode(mode) {
     state.pendingRoi = null;
     state.hoverWorld = null;
     state.gestures?.setEnabled(false);
+    state.compareGestures?.setEnabled(false);
     renderMeasurements();
     showToast(t('toast.roiHint'));
     return;
@@ -3524,6 +3820,7 @@ function selectMode(mode) {
     state.pendingMeasure = { imageId: '', points: [] };
     state.hoverWorld = null;
     state.gestures?.setEnabled(false);
+    state.compareGestures?.setEnabled(false);
     renderMeasurements();
     showToast(mode === 'distance' ? t('toast.distanceHint') : t('toast.angleHint'));
     return;
@@ -3533,8 +3830,15 @@ function selectMode(mode) {
   state.pendingMeasure = { imageId: '', points: [] };
   state.hoverWorld = null;
   renderMeasurements();
-  state.gestures?.setEnabled(!state.mpr && !state.mip);
+  const gesturesOn = !state.mpr && !state.mip;
+  state.gestures?.setEnabled(gesturesOn);
   state.gestures?.setMode(mode);
+  if (state.compare.active) {
+    state.compareGestures?.setEnabled(gesturesOn);
+    state.compareGestures?.setMode(mode);
+  } else {
+    state.compareGestures?.setEnabled(false);
+  }
 }
 
 function bindUi() {
@@ -3556,11 +3860,28 @@ function bindUi() {
       state.mip.setWindow(def.width, def.level);
       return;
     }
+    activeSide = 'main';
     viewer.resetView();
     state.inverted = viewer.getInvert();
+    if (isComparing()) {
+      viewer.compareResetView();
+      viewer.compareSetInvert(state.inverted);
+    }
     syncInvertButton();
   });
   els.closeBtn.addEventListener('click', closeStudy);
+  els.compareBtn.addEventListener('click', () => {
+    if (state.compare.active) {
+      exitCompare();
+      renderOverlay();
+    } else {
+      openCompareSheet();
+    }
+  });
+  els.compareClose.addEventListener('click', () => {
+    exitCompare();
+    renderOverlay();
+  });
 
   els.fileInput.addEventListener('change', () => {
     handleFiles(els.fileInput.files);
@@ -3729,12 +4050,14 @@ function onWindowKeyDown(event) {
 
   if (key === 'ArrowDown' || key === 'ArrowRight') {
     if (state.activeSeries >= 0 && !state.mpr && !state.mip && !state.measureMode && !state.roiMode) {
+      activeSide = 'main';
       viewer.scrollBy(1);
     }
     return;
   }
   if (key === 'ArrowUp' || key === 'ArrowLeft') {
     if (state.activeSeries >= 0 && !state.mpr && !state.mip && !state.measureMode && !state.roiMode) {
+      activeSide = 'main';
       viewer.scrollBy(-1);
     }
     return;
@@ -3801,6 +4124,7 @@ async function boot() {
   setupPwa();
   try {
     await viewer.initViewer(els.viewport, renderOverlay);
+    viewer.initCompareView(els.compareView, onCompareChange);
   } catch (error) {
     console.error(error);
     showToast(t('toast.webgl'));
@@ -3814,7 +4138,9 @@ async function boot() {
   } catch {
     // ignore
   }
-  state.gestures = attachGestures(els.viewport, Mode.SCROLL);
+  state.gestures = attachGestures(els.viewport, Mode.SCROLL, makeMainTarget());
+  state.compareGestures = attachGestures(els.compareView, Mode.SCROLL, makeCompareTarget());
+  state.compareGestures.setEnabled(false);
   bindUi();
 }
 

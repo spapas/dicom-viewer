@@ -66,6 +66,11 @@
       <main id="viewport-wrap">
         <aside id="series-panel" aria-label="Σειρές"></aside>
         <div id="viewport"></div>
+        <div id="compare-view" hidden>
+          <div id="compare-label" class="compare-label"></div>
+          <div id="compare-overlay" class="compare-overlay mono"></div>
+          <button id="compare-close" class="compare-close" type="button" aria-label="Close comparison" data-i18n-aria="compare.close" data-i18n-title="compare.close">✕</button>
+        </div>
         <svg id="measure-layer" class="measure-layer" aria-hidden="true"></svg>
 
         <div id="mpr-view" hidden>
@@ -192,6 +197,7 @@
           <button id="undo-btn" class="mode-btn" type="button" data-i18n="mode.undo" data-i18n-title="tip.undo">Αναίρεση</button>
           <button id="mpr-btn" class="mode-btn" type="button" aria-pressed="false" data-i18n-title="tip.mpr">MPR</button>
           <button id="mip-btn" class="mode-btn" type="button" aria-pressed="false" data-i18n-title="tip.mip">3D</button>
+          <button id="compare-btn" class="mode-btn" type="button" aria-pressed="false" data-i18n="compare.btn" data-i18n-title="tip.compare">Σύγκριση</button>
           <button id="cine-btn" class="mode-btn" type="button" aria-pressed="false" data-i18n-title="tip.cine">Cine</button>
           <button id="presets-btn" class="mode-btn" type="button" data-i18n-title="tip.presets">Presets</button>
           <button id="invert-btn" class="mode-btn" type="button" aria-pressed="false" data-i18n-title="tip.invert">Invert</button>

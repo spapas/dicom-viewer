@@ -3,6 +3,7 @@ import { init as dicomLoaderInit, wadouri, internal as dicomInternal } from '@co
 
 const ENGINE_ID = 'dicom-viewer';
 const VIEWPORT_ID = 'main-viewport';
+const COMPARE_VIEWPORT_ID = 'compare-viewport';
 const BACKGROUND = [0, 0, 0];
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 24;
@@ -16,6 +17,10 @@ let viewport = null;
 let element = null;
 let onChange = () => {};
 let changeScheduled = false;
+let compareViewport = null;
+let compareElement = null;
+let compareOnChange = () => {};
+let compareChangeScheduled = false;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -43,11 +48,22 @@ function scheduleChange() {
   });
 }
 
+function scheduleCompareChange() {
+  if (compareChangeScheduled) {
+    return;
+  }
+  compareChangeScheduled = true;
+  requestAnimationFrame(() => {
+    compareChangeScheduled = false;
+    compareOnChange();
+  });
+}
+
 export async function initViewer(viewportElement, changeHandler) {
   element = viewportElement;
   onChange = changeHandler ?? onChange;
 
-  await coreInit({ rendering: { webGlContextCount: 1 } });
+  await coreInit({ rendering: { webGlContextCount: 2 } });
   cache.setMaxCacheSize(MAX_CACHE_BYTES);
   dicomLoaderInit({
     maxWebWorkers: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 2)),
@@ -79,6 +95,130 @@ export async function initViewer(viewportElement, changeHandler) {
   observer.observe(element);
 }
 
+// Register the second stage pane used for side-by-side comparison.
+export function initCompareView(compareEl, changeHandler) {
+  compareElement = compareEl;
+  compareOnChange = changeHandler ?? compareOnChange;
+  const events = [Enums.Events.IMAGE_RENDERED, Enums.Events.CAMERA_MODIFIED, Enums.Events.VOI_MODIFIED];
+  for (const name of events) {
+    compareElement.addEventListener(name, scheduleCompareChange);
+  }
+  const observer = new ResizeObserver(() => {
+    if (compareViewport) {
+      renderingEngine?.resize(true, false);
+      scheduleCompareChange();
+    }
+  });
+  observer.observe(compareElement);
+}
+
+export function enableCompare() {
+  if (!renderingEngine || !compareElement || compareViewport) {
+    return;
+  }
+  renderingEngine.enableElement({
+    viewportId: COMPARE_VIEWPORT_ID,
+    type: Enums.ViewportType.STACK,
+    element: compareElement,
+    defaultOptions: { background: BACKGROUND },
+  });
+  compareViewport = renderingEngine.getViewport(COMPARE_VIEWPORT_ID);
+}
+
+export function disableCompare() {
+  if (!renderingEngine || !compareViewport) {
+    return;
+  }
+  renderingEngine.disableElement(COMPARE_VIEWPORT_ID);
+  compareViewport = null;
+}
+
+export function isCompareReady() {
+  return Boolean(compareViewport);
+}
+
+export async function showCompareSeries(imageIds) {
+  if (!compareViewport) {
+    return;
+  }
+  const startIndex = Math.floor(imageIds.length / 2);
+  await compareViewport.setStack(imageIds, startIndex);
+  try {
+    compareViewport.resetProperties();
+  } catch (error) {
+    console.warn('compare resetProperties skipped:', error);
+  }
+  compareViewport.resetCamera();
+  compareViewport.render();
+  scheduleCompareChange();
+}
+
+export function compareScrollBy(delta) {
+  if (compareViewport && delta !== 0) {
+    compareViewport.scroll(delta);
+  }
+}
+
+export function compareSetSlice(index) {
+  if (!compareViewport) {
+    return;
+  }
+  const imageIds = compareViewport.getImageIds();
+  if (!imageIds.length) {
+    return;
+  }
+  const target = clamp(Math.round(index), 0, imageIds.length - 1);
+  compareViewport.setImageIdIndex(target).catch(() => {});
+}
+
+export function compareSetWindow(width, level) {
+  if (compareViewport) {
+    setWindowOn(compareViewport, width, level);
+    scheduleCompareChange();
+  }
+}
+
+export function compareGetWindow() {
+  return windowOf(compareViewport);
+}
+
+export function compareSnapshotCamera() {
+  return cameraSnapshotOf(compareViewport);
+}
+
+export function compareApplyCamera(base, zoomFactor = 1, panX = 0, panY = 0) {
+  if (!compareViewport || !compareElement) {
+    return;
+  }
+  applyCameraOn(compareViewport, compareElement, base, zoomFactor, panX, panY);
+  scheduleCompareChange();
+}
+
+export function compareGetState() {
+  return stateOf(compareViewport);
+}
+
+export function compareResetView() {
+  resetViewOn(compareViewport);
+  scheduleCompareChange();
+}
+
+export function compareGetInvert() {
+  return compareViewport?.getProperties()?.invert === true;
+}
+
+export function compareSetInvert(value) {
+  if (!compareViewport) {
+    return;
+  }
+  const next = Boolean(value);
+  if (compareGetInvert() !== next) {
+    compareViewport.setProperties({ invert: next });
+    compareViewport.render();
+    scheduleCompareChange();
+  }
+}
+
 // Free every cached pixel/dataset from the previously opened study.
 export function purgeStudy() {
   wadouri.fileManager.purge();
@@ -107,8 +247,8 @@ export function scrollBy(delta) {
   viewport.scroll(delta);
 }
 
-export function getWindow() {
-  const range = viewport?.getProperties()?.voiRange;
+function windowOf(vp) {
+  const range = vp?.getProperties()?.voiRange;
   if (!range) {
     return { width: DEFAULT_WINDOW_WIDTH, level: DEFAULT_WINDOW_LEVEL };
   }
@@ -117,29 +257,39 @@ export function getWindow() {
   return { width, level };
 }
 
-export function setWindow(width, level) {
+function setWindowOn(vp, width, level) {
   const w = Math.max(MIN_WINDOW_WIDTH, width);
-  viewport.setProperties({
+  vp.setProperties({
     voiRange: { lower: level - w / 2, upper: level + w / 2 },
   });
-  viewport.render();
+  vp.render();
+}
+
+export function getWindow() {
+  return windowOf(viewport);
+}
+
+export function setWindow(width, level) {
+  if (!viewport) {
+    return;
+  }
+  setWindowOn(viewport, width, level);
   scheduleChange();
 }
 
 // Capture the camera so a whole drag gesture transforms from a fixed baseline (no drift).
 const CAMERA_KEYS = ['position', 'focalPoint', 'viewUp', 'parallelScale'];
 
-export function snapshotCamera() {
-  const camera = viewport.getCamera();
+function cameraSnapshotOf(vp) {
+  const camera = vp.getCamera();
   const snapshot = {};
   for (const key of CAMERA_KEYS) {
     snapshot[key] = Array.isArray(camera[key]) ? [...camera[key]] : camera[key];
   }
-  return { camera: snapshot, zoom: viewport.getZoom() };
+  return { camera: snapshot, zoom: vp.getZoom() };
 }
 
-// Apply zoom factor and pan (CSS px) relative to a camera snapshot.
-export function applyCamera(base, zoomFactor = 1, panX = 0, panY = 0) {
+function applyCameraOn(vp, el, base, zoomFactor = 1, panX = 0, panY = 0) {
   const zoom = clamp(base.zoom * zoomFactor, MIN_ZOOM, MAX_ZOOM);
   const relative = zoom / base.zoom;
   const parallelScale = base.camera.parallelScale / relative;
@@ -150,27 +300,43 @@ export function applyCamera(base, zoomFactor = 1, panX = 0, panY = 0) {
   const right = vec.normalize(vec.cross(viewDir, up));
 
   // Pointer movement (CSS px) -> world shift at the focal plane.
-  const worldPerPx = (2 * parallelScale) / Math.max(1, element.clientHeight);
+  const worldPerPx = (2 * parallelScale) / Math.max(1, el.clientHeight);
   const shift = vec.add(vec.scale(right, -panX * worldPerPx), vec.scale(up, panY * worldPerPx));
 
-  viewport.setCamera({
+  vp.setCamera({
     ...base.camera,
     parallelScale,
     focalPoint: vec.add(base.camera.focalPoint, shift),
     position: vec.add(base.camera.position, shift),
   });
-  viewport.render();
+  vp.render();
+}
+
+export function snapshotCamera() {
+  return cameraSnapshotOf(viewport);
+}
+
+// Apply zoom factor and pan (CSS px) relative to a camera snapshot.
+export function applyCamera(base, zoomFactor = 1, panX = 0, panY = 0) {
+  if (!viewport || !element) {
+    return;
+  }
+  applyCameraOn(viewport, element, base, zoomFactor, panX, panY);
   scheduleChange();
 }
 
-export function resetView() {
-  if (!viewport) {
+function resetViewOn(vp) {
+  if (!vp) {
     return;
   }
-  viewport.resetCamera();
-  viewport.setViewPresentation({ rotation: 0, flipHorizontal: false, flipVertical: false });
-  viewport.resetProperties();
-  viewport.render();
+  vp.resetCamera();
+  vp.setViewPresentation({ rotation: 0, flipHorizontal: false, flipVertical: false });
+  vp.resetProperties();
+  vp.render();
+}
+
+export function resetView() {
+  resetViewOn(viewport);
   scheduleChange();
 }
 
@@ -294,15 +460,19 @@ export function probe(clientX, clientY) {
 
 // Jump directly to a slice index (0-based).
 export function setSlice(index) {
-  if (!viewport) {
+  setSliceOn(viewport, index);
+}
+
+function setSliceOn(vp, index) {
+  if (!vp) {
     return;
   }
-  const imageIds = viewport.getImageIds();
+  const imageIds = vp.getImageIds();
   if (!imageIds.length) {
     return;
   }
   const target = clamp(Math.round(index), 0, imageIds.length - 1);
-  viewport.setImageIdIndex(target).catch(() => {});
+  vp.setImageIdIndex(target).catch(() => {});
 }
 
 // Extra HTTP headers (e.g. Authorization) for WADO-RS/PACS frame requests.
@@ -512,16 +682,20 @@ export function renderCurrentSliceCanvas() {
   return result;
 }
 
-export function getState() {
-  if (!viewport) {
-    return { index: 0, total: 0, zoom: 1, ...getWindow() };
+function stateOf(vp) {
+  if (!vp) {
+    return { index: 0, total: 0, zoom: 1, ...windowOf(null) };
   }
-  const imageIds = viewport.getImageIds();
-  const index = clamp(viewport.getCurrentImageIdIndex(), 0, Math.max(0, imageIds.length - 1));
+  const imageIds = vp.getImageIds();
+  const index = clamp(vp.getCurrentImageIdIndex(), 0, Math.max(0, imageIds.length - 1));
   return {
     index,
     total: imageIds.length,
-    zoom: viewport.getZoom(),
-    ...getWindow(),
+    zoom: vp.getZoom(),
+    ...windowOf(vp),
   };
+}
+
+export function getState() {
+  return stateOf(viewport);
 }

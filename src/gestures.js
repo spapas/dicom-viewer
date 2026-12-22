@@ -17,7 +17,7 @@ const WHEEL_LINE_HEIGHT = 33;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
-export function attachGestures(element, initialMode = Mode.SCROLL) {
+export function attachGestures(element, initialMode = Mode.SCROLL, target = viewer) {
   let mode = initialMode;
   let enabled = true;
   const pointers = new Map();
@@ -40,18 +40,18 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
         kind: 'pinch',
         startDist: Math.max(1, distance(a, b)),
         startMid: midpoint(a, b),
-        camera: viewer.snapshotCamera(),
+        camera: target.snapshotCamera(),
       };
       return;
     }
 
     const p = points[0];
     if (mode === Mode.WINDOW) {
-      gesture = { kind: 'window', start: { ...p }, window: viewer.getWindow() };
+      gesture = { kind: 'window', start: { ...p }, window: target.getWindow() };
     } else if (mode === Mode.SCROLL) {
       gesture = { kind: 'scroll', startY: p.y, steps: 0 };
     } else {
-      gesture = { kind: 'transform', start: { ...p }, camera: viewer.snapshotCamera() };
+      gesture = { kind: 'transform', start: { ...p }, camera: target.snapshotCamera() };
     }
   }
 
@@ -60,7 +60,7 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
     const delta = steps - gesture.steps;
     if (delta !== 0) {
       gesture.steps = steps;
-      viewer.scrollBy(delta);
+      target.scrollBy(delta);
     }
   }
 
@@ -72,7 +72,7 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
     // Full-width drag doubles width; full-height drag shifts level by one window.
     const width = w0 * (1 + dx / Math.max(1, el.clientWidth));
     const level = l0 + (dy / Math.max(1, el.clientHeight)) * w0;
-    viewer.setWindow(width, level);
+    target.setWindow(width, level);
   }
 
   function updateTransform(p) {
@@ -80,9 +80,9 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
     const dy = p.y - gesture.start.y;
 
     if (mode === Mode.ZOOM) {
-      viewer.applyCamera(gesture.camera, Math.exp(-dy * ZOOM_EXP_SENSITIVITY), 0, 0);
+      target.applyCamera(gesture.camera, Math.exp(-dy * ZOOM_EXP_SENSITIVITY), 0, 0);
     } else {
-      viewer.applyCamera(gesture.camera, 1, dx, dy);
+      target.applyCamera(gesture.camera, 1, dx, dy);
     }
   }
 
@@ -90,11 +90,15 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
     const [a, b] = points;
     const ratio = distance(a, b) / gesture.startDist;
     const mid = midpoint(a, b);
-    viewer.applyCamera(gesture.camera, ratio, mid.x - gesture.startMid.x, mid.y - gesture.startMid.y);
+    target.applyCamera(gesture.camera, ratio, mid.x - gesture.startMid.x, mid.y - gesture.startMid.y);
   }
 
   function onPointerDown(event) {
     if (!enabled || (event.pointerType === 'mouse' && event.button !== 0)) {
+      return;
+    }
+    // Let buttons/inputs inside the pane (e.g. the compare close button) receive their clicks.
+    if (event.target instanceof Element && event.target.closest('button, input, select, textarea, a')) {
       return;
     }
     event.preventDefault();
@@ -152,7 +156,7 @@ export function attachGestures(element, initialMode = Mode.SCROLL) {
     const steps = Math.trunc(wheelAccum / WHEEL_STEP_PX);
     if (steps !== 0) {
       wheelAccum -= steps * WHEEL_STEP_PX;
-      viewer.scrollBy(steps);
+      target.scrollBy(steps);
     }
   }
 

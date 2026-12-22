@@ -298,6 +298,58 @@ try {
   assert(/W 1(599|600)\s+L 600/.test(after.wl), `MR default W/L from DICOM tags (${after.wl})`);
   await page.screenshot({ path: join(SHOT_DIR, 'shot-series2.png') });
 
+  // --- Side-by-side comparison (synced W/L + scroll) ---
+  await page.locator('#compare-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  await page.waitForSelector('.compare-pick');
+  await page.locator('.compare-pick:not([data-count="1"])').first().click();
+  await page.waitForFunction(
+    () => document.body.classList.contains('compare-mode') && !document.getElementById('compare-view').hidden,
+    null,
+    { timeout: 15000 },
+  );
+  await page.waitForTimeout(900);
+  const cmpInit = await page.evaluate(() => ({
+    label: document.getElementById('compare-label').textContent,
+    overlay: document.getElementById('compare-overlay').textContent,
+    canvas: document.querySelector('#compare-view canvas')?.width ?? 0,
+    main: document.getElementById('overlay-tr').textContent,
+  }));
+  assert(
+    cmpInit.label.length > 0 && /\d+ \/ \d+ · W \d+\s+L -?\d+/.test(cmpInit.overlay) && cmpInit.canvas > 1,
+    `comparison pane shows second series (${cmpInit.label} · ${cmpInit.overlay})`,
+  );
+  await page.locator('#presets-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  await page.fill('#wl-width-input', '1200');
+  await page.fill('#wl-level-input', '300');
+  await page.locator('#wl-apply-btn').click();
+  await page.waitForTimeout(500);
+  const cmpWl = await page.evaluate(() => ({
+    main: document.getElementById('overlay-bl').textContent,
+    compare: document.getElementById('compare-overlay').textContent,
+  }));
+  assert(
+    /W 1200\s+L 300/.test(cmpWl.main) && cmpWl.compare.includes('W 1200  L 300'),
+    `comparison syncs W/L (${cmpWl.main} | ${cmpWl.compare})`,
+  );
+  const cmpOverlayBefore = cmpWl.compare;
+  const cmpBox = await page.locator('#compare-view').boundingBox();
+  await page.mouse.move(cmpBox.x + cmpBox.width / 2, cmpBox.y + cmpBox.height * 0.7);
+  await page.mouse.down();
+  await page.mouse.move(cmpBox.x + cmpBox.width / 2, cmpBox.y + cmpBox.height * 0.2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  const cmpOverlayAfter = await page.locator('#compare-overlay').textContent();
+  assert(cmpOverlayAfter !== cmpOverlayBefore, 'comparison scrolls from the second pane');
+  await page.locator('#compare-close').click();
+  await page.waitForFunction(
+    () => !document.body.classList.contains('compare-mode') && document.getElementById('compare-view').hidden,
+    null,
+    { timeout: 5000 },
+  );
+  console.log('ok - side-by-side comparison syncs W/L and scroll, closes cleanly');
+
   // --- Zip upload ---
   if (zipFiles.length) {
     await page.setInputFiles('#file-input', zipFiles);

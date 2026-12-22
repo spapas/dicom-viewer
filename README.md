@@ -39,6 +39,7 @@ Files stay on your device — nothing is uploaded anywhere.
 - Slices sorted anatomically from `ImagePositionPatient` / `ImageOrientationPatient` (fallback: `InstanceNumber`, natural filename order).
 - Multi-study loading (e.g. a whole disc folder): date group headers, newest study first, series grouped by DICOM series number.
 - **Slice scrubber** on the right edge with an `n/N` bubble: drag or tap to jump directly to any slice; synced with swipe, wheel and keyboard.
+- **Side-by-side comparison**: toolbar **Compare** opens a sheet listing the other loaded series (including a second exam loaded together via multi-select/zips) and shows it in a second pane. Scroll (proportional across differing slice counts), W/L, invert and zoom/pan stay synchronized from whichever pane you touch; the compare pane has its own label, `n/N · W/L` overlay and close button.
 
 ### Viewing
 - One-finger gesture modes from the bottom toolbar: **Scroll**, **W/L**, **Zoom**, **Pan**; pinch-to-zoom always works.
@@ -170,7 +171,7 @@ node scripts/smoke.mjs <sample-dir> [screenshot-dir]
 ```
 
 - `test:unit` runs `scripts/test-dicom.mjs` (grouping, geometric sorting, duplicate SOP removal, multi-frame image IDs) and `scripts/test-glossary.mjs` (tokenizer, boundaries, unique keys, English parity).
-- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin/engine switching (Classic/GPU/Surface) with transfer presets, clip plane, rotation video and Surface STL/OBJ exports, PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
+- `scripts/smoke.mjs` drives a phone-sized Chromium viewport with the real file picker inputs: loading DICOM files, zip, folders, compressed transfer syntaxes, thumbnails, gestures (W/L, zoom, pinch), scrubber, presets, manual W/L, measurements, ROI, undo, measurement list, side-by-side comparison (synced W/L and scroll, close), exports (JSON/PNG-annotated/print report), theme cycle, HU probe, cine, focus mode, MPR crosshair + measurements, 3D render/rotate/zoom/style/spin/engine switching (Classic/GPU/Surface) with transfer presets, clip plane, rotation video and Surface STL/OBJ exports, PACS entry point, language switch and PWA bits. It expects Chrome or Edge installed (`CHROME_PATH` overrides) and exits non-zero on assertion failure.
 - Sample fixtures are not committed: pass a folder containing `CT_small.dcm`, `MR_small.dcm`, `rtdose.dcm`, `sample.zip`, `series24/` (create with `scripts/make-test-series.mjs`) and optionally `compressed/` with JPEG-LS/JPEG 2000 files.
 - `node scripts/pack-folder.mjs <source-root> <out-dir>` turns a disc/CD export tree into clean per-exam `.zip` files (DICOM only, deduplicated).
 
