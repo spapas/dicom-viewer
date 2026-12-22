@@ -112,6 +112,7 @@ export function createMipView({
   initialPreset = null,
   initialClip = null,
   initialProfile = 'ct',
+  initialSlab = 1,
   getMode,
   onWindowChange,
   onStyleChange,
@@ -131,6 +132,7 @@ export function createMipView({
   let preset = initialPreset;
   let clipAxis = initialClip?.axis ?? 2;
   let clipCut = initialClip?.cut ?? 0;
+  let slabThickness = clamp(initialSlab, 0.05, 1);
   let yaw = 0.65;
   let pitch = 0.38;
   let zoom = 1;
@@ -308,6 +310,12 @@ export function createMipView({
 
         let gray = 0;
         if (!miss) {
+          if (!volumeMode && slabThickness < 0.999) {
+            const mid = (tMin + tMax) / 2;
+            const half = (tMax - tMin) * 0.5 * slabThickness;
+            tMin = mid - half;
+            tMax = mid + half;
+          }
           const count = Math.max(1, Math.ceil((tMax - tMin) / step));
           const dt = (tMax - tMin) / count;
           let cx = (px + dir[0] * tMin) / sx - 0.5;
@@ -615,6 +623,10 @@ export function createMipView({
     setClip(axis, cut) {
       clipAxis = clamp(Math.round(axis), 0, 2);
       clipCut = clamp(cut, 0, 0.95);
+      schedule(false);
+    },
+    setSlab(fraction) {
+      slabThickness = clamp(Number(fraction) || 1, 0.05, 1);
       schedule(false);
     },
     zoomBy(factor) {

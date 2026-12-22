@@ -155,7 +155,7 @@ uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight, uLight2;
 uniform vec3 uHalfBox, uClipMax;
 uniform vec2 uPan, uJitter;
 uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
-uniform float uT0, uT1, uOpacity, uEarlyExit, uRayJitter, uSampleScale, uBaseGamma;
+uniform float uT0, uT1, uOpacity, uEarlyExit, uRayJitter, uSampleScale, uBaseGamma, uSlab;
 
 // Rays live in a box centered on the origin; the 3D texture expects 0..1 coordinates.
 vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing) + 0.5; }
@@ -184,9 +184,17 @@ void main() {
   vec3 rgb = vec3(0.0);
   if (tNear <= tFar) {
     if (uMode > 0.5) {
-      // MIP: brightest sample along the ray.
+      // MIP: brightest sample along the ray (optionally limited to a central slab).
+      float tStart = tNear;
+      float tEnd = tFar;
+      if (uSlab < 0.999) {
+        float tMid = 0.5 * (tNear + tFar);
+        float halfSpan = 0.5 * (tFar - tNear) * uSlab;
+        tStart = tMid - halfSpan;
+        tEnd = tMid + halfSpan;
+      }
       float best = -1e20;
-      for (float t = tNear + uStep * uRayJitter; t <= tFar; t += uStep) {
+      for (float t = tStart + uStep * uRayJitter; t <= tEnd; t += uStep) {
         float v = texture(uVol, samplePos(ro + uDir * t)).r;
         if (v > best) best = v;
       }
@@ -276,6 +284,7 @@ export function createGpuView({
   initialPreset = null,
   initialClip = null,
   initialProfile = 'ct',
+  initialSlab = 1,
   getMode,
   onWindowChange,
   onStyleChange,
@@ -372,7 +381,7 @@ export function createGpuView({
   const blitTex = gl.getUniformLocation(blitProgram, 'uTex');
 
   const u = {};
-  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uJitter', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit', 'uRayJitter', 'uSampleScale', 'uBaseGamma']) {
+  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uJitter', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit', 'uRayJitter', 'uSampleScale', 'uBaseGamma', 'uSlab']) {
     u[name] = gl.getUniformLocation(program, name);
   }
 
@@ -383,6 +392,7 @@ export function createGpuView({
   let preset = initialPreset;
   let clipAxis = initialClip?.axis ?? 2;
   let clipCut = initialClip?.cut ?? 0;
+  let slab = clamp(initialSlab, 0.05, 1);
   let yaw = 0.65;
   let pitch = 0.38;
   let zoom = 1;
@@ -516,6 +526,7 @@ export function createGpuView({
     gl.uniform1f(u.uOpacity, preset?.opacity ?? (isCt ? VOLUME_OPACITY : MR_VOLUME_OPACITY));
     gl.uniform1f(u.uEarlyExit, VOLUME_EARLY_EXIT);
     gl.uniform1f(u.uBaseGamma, preset?.gamma ?? 1);
+    gl.uniform1f(u.uSlab, slab);
 
     const samples = preview ? 1 : (coarse ? SAMPLES_COARSE : SAMPLES_FINE);
     if (samples <= 1) {
@@ -785,6 +796,10 @@ export function createGpuView({
     setClip(axis, cut) {
       clipAxis = clamp(Math.round(axis), 0, 2);
       clipCut = clamp(cut, 0, 0.95);
+      schedule(true);
+    },
+    setSlab(fraction) {
+      slab = clamp(Number(fraction) || 1, 0.05, 1);
       schedule(true);
     },
     getCanvas: () => canvas,

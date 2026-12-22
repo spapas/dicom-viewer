@@ -114,6 +114,16 @@ try {
   await page.waitForFunction(() => /\d+ \/ \d+/.test(document.getElementById('overlay-tr').textContent), { timeout: 20000 });
   await page.waitForTimeout(1200);
 
+  // --- Recent exam saved locally (IndexedDB) ---
+  await page.locator('#open-btn').click();
+  await page.waitForSelector('#sheet:not([hidden])');
+  await page.waitForSelector('.recent-item', { timeout: 5000 });
+  const recentText = (await page.locator('.recent-item').first().textContent()) ?? '';
+  assert(recentText.includes('σειρές') || recentText.includes('series'), `recent exam listed (${recentText.trim()})`);
+  console.log('ok - recent exam saved locally and listed');
+  await page.locator('#sheet-close').click();
+  await page.waitForFunction(() => document.getElementById('sheet').hidden, null, { timeout: 3000 });
+
   const listSeries = () =>
     page.evaluate(() =>
       [...document.querySelectorAll('#series-panel .series-card')].map((card) => ({
@@ -1074,6 +1084,31 @@ try {
       classicState.engine === 'classic' && !classicState.styleHidden && /3D MIP|3D Όγκος/.test(classicState.label),
       `3D Classic engine restores (${classicState.label})`,
     );
+
+    // --- MIP slab thickness ---
+    await page.locator('#mip-engine-select').selectOption('gpu');
+    await page.waitForTimeout(900);
+    const slabBefore = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    await page.locator('#mip-slab-btn').click();
+    await page.waitForFunction(() => !document.getElementById('mip-slab-panel').hidden, null, { timeout: 3000 });
+    await page.locator('#mip-slab-range').evaluate((el) => {
+      el.value = '25';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForTimeout(700);
+    const slabAfter = await page.evaluate(() => document.getElementById('mip-canvas').toDataURL());
+    assert(slabBefore !== slabAfter, 'MIP slab slider changes the projection');
+    assert(
+      await page.locator('#mip-slab-btn').evaluate((b) => b.classList.contains('active')),
+      'MIP slab marks slab button active',
+    );
+    await page.locator('#mip-slab-range').evaluate((el) => {
+      el.value = '100';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.locator('#mip-slab-btn').click();
+    await page.locator('#mip-engine-select').selectOption('classic');
+    await page.waitForTimeout(700);
     await page.locator('#mip-btn').click();
     await page.waitForFunction(() => !document.body.classList.contains('mip-mode'), null, { timeout: 10000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();

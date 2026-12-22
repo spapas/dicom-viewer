@@ -80,8 +80,14 @@ function isZip(name, bytes) {
   return name.toLowerCase().endsWith(ZIP_EXTENSION) || ZIP_MAGIC.every((b, i) => bytes[i] === b);
 }
 
+const JUNK_NAMES = ['dicomdir'];
+
 function isJunkEntry(name) {
-  return JUNK_PREFIXES.some((p) => name.startsWith(p)) || name.endsWith('/');
+  if (JUNK_PREFIXES.some((p) => name.startsWith(p)) || name.endsWith('/')) {
+    return true;
+  }
+  const lower = name.toLowerCase();
+  return JUNK_NAMES.some((junk) => lower === junk || lower.endsWith(`/${junk}`));
 }
 
 // Extract the tags needed for grouping and sorting one instance.

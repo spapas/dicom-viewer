@@ -28,7 +28,8 @@ Files stay on your device — nothing is uploaded anywhere.
 
 ### Open studies
 - **Files or `.zip`** (multi-select works on phones), **whole folders** on desktop, or **drag & drop** files/folders onto the window.
-- **PACS / DICOMweb** (QIDO-RS + WADO-RS): enter a server URL, optional Bearer/Basic token, recent URLs history, load a single series or the **whole study**. Requires a CORS-enabled DICOMweb server.
+- **PACS / DICOMweb** (QIDO-RS + WADO-RS): enter a server URL, optional Bearer/Basic token, recent URLs history, load a single series or the **whole study**. Requires a CORS-enabled DICOMweb server. Requests time out after 20 s with distinct messages for auth (401/403), timeout and generic connection/CORS failures.
+- **Recent exams (on-device)**: the last 4 uploads (≤400 MB each) are kept in **IndexedDB** on your device and listed in the open menu for one-tap reopening — remove single entries or clear all; nothing leaves the device. CD/folder exports work by recursive scan (`DICOMDIR` itself is ignored safely) — either pick the whole CD folder or its `.zip`.
 - Automatic junk filtering: installers, documents, `DICOMDIR`, `__MACOSX`, non-DICOM files inside CD exports are skipped.
 - Duplicate instances (`SOPInstanceUID`) are dropped, so duplicate discs or zips do not double slices.
 - Multi-frame instances and compressed transfer syntaxes (JPEG Lossless, JPEG-LS, JPEG 2000, JPEG XL, RLE, HTJ2K via Cornerstone codecs).
@@ -63,7 +64,7 @@ Files stay on your device — nothing is uploaded anywhere.
 - Burned-in **PNG export** of the current slice with measurements/ROI, mapped through rotation/flip.
 
 ### MPR (Multiplanar Reconstruction)
-- Three synchronized planes from a multi-slice stack: **AX** (axial), **COR** (coronal), **SAG** (sagittal); oblique planes labelled *oblique*.
+- Three synchronized planes from a multi-slice stack: **AX** (axial), **COR** (coronal), **SAG** (sagittal); oblique planes labelled *oblique*. MPR opens at the slice currently shown in the single view, and exiting syncs the crosshair slice back to the stack.
 - Crosshair shared across planes: drag/tap on a panel to move, mouse wheel steps slices.
 - Shared W/L, presets and invert; exiting syncs window and slice back to the single view.
 - Built in-house by sampling the slice volume directly (no Cornerstone volume viewports).
@@ -76,6 +77,7 @@ Files stay on your device — nothing is uploaded anywhere.
 - **Volume** style (shaded opacity rendering with gradient shading) is the default for **CT**; **MIP** style (maximum intensity projection) is the default for **MR**, where arbitrary signal values read best as a high-contrast projection. Both styles stay one tap away (Classic & GPU).
 - **Transfer presets**: top-right dropdown, modality-aware. **CT**: **Auto** (follows W/L), **Bone**, **Soft tissue**, **Lung**, **Vessels** — absolute HU ranges with their own opacity. **MR**: **Auto**, **Soft tissue**, **Bright** — computed from sampled **volume percentiles** (e.g. p85→p99) instead of W/L, with a brightness gamma for volume shading and a display-window fallback. Applied across all three engines (Surface uses the preset to pick its iso-threshold).
 - **Clip plane**: **✂** button in the right button column opens a panel with an axis button (**X / Y / Z**) and a cut slider (0–95%) that slices away one side of the volume so you can look inside; works on Classic, GPU and Surface.
+- **MIP slab**: in MIP style (Classic & GPU) a **◫** button adds a thickness slider (5–100%) that limits the maximum-intensity projection to a central slab instead of the full volume.
 - Drag to rotate, pinch to zoom + pan, wheel and +/− buttons to zoom, reset button, **auto-rotate** toggle.
 - Progressive quality: fast low-resolution while interacting, full-resolution refinement when idle (Classic).
 - Anisotropic volume binning keeps side views smooth; auto-fit framing fills the screen.
@@ -96,7 +98,7 @@ Files stay on your device — nothing is uploaded anywhere.
 - **Print / PDF** summary: exam info + annotated image + measurements table, opened in the browser print dialog.
 - **Rotation video (WebM)**: in 3D, records one full 360° spin of the current engine to a `.webm` file (via `canvas.captureStream` + `MediaRecorder`).
 - **3D surface STL / OBJ**: in the Surface engine, downloads the iso-surface mesh in millimetres — binary **STL** or indexed **OBJ** (vertices, smooth normals, outward faces) — ready for 3D printing/slicers.
-- **Share image** via the native share sheet where supported.
+- **Share image** via the native share sheet where supported. The export sheet warns when the study carries patient details.
 
 ### PWA
 - Installable (install button appears when the browser offers it), offline precache, update toast with automatic reload, offline indicator badge.

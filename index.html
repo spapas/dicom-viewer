@@ -109,11 +109,16 @@
             <input id="mip-clip-range" type="range" min="0" max="95" step="1" value="0" aria-label="Clip">
             <span id="mip-clip-value" class="mono">0%</span>
           </div>
+          <div id="mip-slab-panel" class="mip-clip-panel mip-slab-panel" hidden>
+            <input id="mip-slab-range" type="range" min="5" max="100" step="5" value="100" aria-label="MIP slab">
+            <span id="mip-slab-value" class="mono">100%</span>
+          </div>
           <div class="mip-zoom">
             <button id="mip-zoom-in" type="button" aria-label="Zoom in">+</button>
             <button id="mip-zoom-out" type="button" aria-label="Zoom out">−</button>
             <button id="mip-reset-btn" type="button" aria-label="Reset 3D view">⟲</button>
             <button id="mip-spin-btn" type="button" aria-label="Auto-rotate 3D" data-i18n-title="tip.spin" data-i18n-aria="tip.spin">⟳</button>
+            <button id="mip-slab-btn" type="button" aria-label="MIP slab" data-i18n-title="tip.slab" data-i18n-aria="tip.slab">◫</button>
             <button id="mip-clip-btn" type="button" aria-label="Clip volume" data-i18n-title="tip.clip" data-i18n-aria="tip.clip">✂</button>
           </div>
         </div>

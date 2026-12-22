@@ -152,6 +152,10 @@ const els = {
   mipClipAxis: $('mip-clip-axis'),
   mipClipRange: $('mip-clip-range'),
   mipClipValue: $('mip-clip-value'),
+  mipSlabBtn: $('mip-slab-btn'),
+  mipSlabPanel: $('mip-slab-panel'),
+  mipSlabRange: $('mip-slab-range'),
+  mipSlabValue: $('mip-slab-value'),
   mipLabel: document.querySelector('#mip-view .mip-label'),
   focusExit: $('focus-exit'),
   toolbarScroll: $('toolbar-scroll'),
@@ -224,6 +228,7 @@ const state = {
   mipStyle: 'volume',
   mipPreset: 'auto',
   mipClip: { axis: 2, cut: 0 },
+  mipSlab: 1,
   compare: { active: false, index: -1 },
   compareGestures: null,
   inverted: false,
@@ -2049,6 +2054,7 @@ function enterMpr() {
   showBusy(t('busy.mpr', { pct: 0 }));
   state.inverted = viewer.getInvert();
   const initialWindow = viewer.getWindow();
+  const startSlice = viewer.getState();
 
   loadVolume(series, {
     isCancelled: () => token !== state.mprToken,
@@ -2072,6 +2078,7 @@ function enterMpr() {
         volume,
         window: initialWindow,
         invert: state.inverted,
+        initialZ: startSlice.total > 1 ? startSlice.index : null,
         getMode: () => state.mode,
         getObliqueLabel: () => t('mpr.oblique'),
         onCrosshair: () => updateMprOverlays(),
@@ -2216,12 +2223,25 @@ function syncMipTools() {
   els.mipClipValue.textContent = `${cut}%`;
   els.mipClipAxis.textContent = CLIP_AXIS_LABELS[state.mipClip.axis];
   els.mipClipBtn.classList.toggle('active', cut > 0);
+  const slabPercent = Math.round(state.mipSlab * 100);
+  els.mipSlabRange.value = String(slabPercent);
+  els.mipSlabValue.textContent = `${slabPercent}%`;
+  const engine = state.mip?.engine ?? mipEngine;
+  const style = state.mip?.getStyle?.() ?? state.mipStyle;
+  const showSlab = engine !== 'mesh' && style === 'mip';
+  els.mipSlabBtn.hidden = !showSlab;
+  els.mipSlabBtn.classList.toggle('active', showSlab && slabPercent < 100);
+  if (!showSlab) {
+    els.mipSlabPanel.hidden = true;
+  }
 }
 
 function resetMipTools() {
   state.mipPreset = 'auto';
   state.mipClip = { axis: 2, cut: 0 };
+  state.mipSlab = 1;
   els.mipClipPanel.hidden = true;
+  els.mipSlabPanel.hidden = true;
   syncMipTools();
 }
 
@@ -2272,6 +2292,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       state.mipStyle = nextStyle;
       els.mipStyleBtn.textContent = nextStyle === 'volume' ? 'Volume' : 'MIP';
       updateMipLabel();
+      syncMipTools();
     },
   };
   const initialPreset = resolveMipPreset();
@@ -2287,6 +2308,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
       initialPreset,
       initialClip,
       initialProfile,
+      initialSlab: state.mipSlab,
       ...callbacks,
     });
   }
@@ -2313,6 +2335,7 @@ function createEngineView(engine, volume, windowValue, invert, style) {
     initialPreset,
     initialClip,
     initialProfile,
+    initialSlab: state.mipSlab,
     ...callbacks,
   });
 }
@@ -3176,7 +3199,9 @@ function openExportSheet() {
 
     const hint = document.createElement('p');
     hint.className = 'open-hint';
-    hint.textContent = t('export.hint');
+    const active = state.seriesList[state.activeSeries];
+    const hasPatientInfo = Boolean(active?.patientName || active?.patientId);
+    hint.textContent = hasPatientInfo ? `${t('export.hint')} ${t('export.patientWarn')}` : t('export.hint');
     wrap.append(hint);
     body.append(wrap);
   });
@@ -3247,14 +3272,34 @@ function savePacsHistory(url) {
   return list;
 }
 
+const PACS_TIMEOUT_MS = 20000;
+
 async function fetchDicomJson(url, extraHeaders = {}) {
-  const response = await fetch(url, {
-    headers: { Accept: 'application/dicom+json, application/json', ...extraHeaders },
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PACS_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/dicom+json, application/json', ...extraHeaders },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
   }
-  return response.json();
+}
+
+function pacsErrorText(error) {
+  const message = String(error?.message ?? error ?? '');
+  if (/\b(401|403)\b/.test(message)) {
+    return t('pacs.authError');
+  }
+  if (error?.name === 'AbortError') {
+    return t('pacs.timeout');
+  }
+  return t('pacs.error');
 }
 
 function openPacsSheet() {
@@ -3344,7 +3389,7 @@ function openPacsSheet() {
         renderPacsStudies(list, base, Array.isArray(studies) ? studies : []);
       } catch (error) {
         console.warn(error);
-        status.textContent = t('pacs.error');
+        status.textContent = pacsErrorText(error);
       } finally {
         connect.disabled = false;
       }
@@ -3439,7 +3484,7 @@ async function loadPacsSeries(list, base, study, studyUID) {
     list.replaceChildren();
     const err = document.createElement('p');
     err.className = 'pacs-status';
-    err.textContent = t('pacs.error');
+    err.textContent = pacsErrorText(error);
     list.append(err);
   }
 }
@@ -3520,7 +3565,7 @@ async function openRemoteSeries(base, studyMeta, seriesMeta, studyUID, seriesUID
     await loadRemoteSeriesList([series]);
   } catch (error) {
     console.warn(error);
-    showToast(t('pacs.error'));
+    showToast(pacsErrorText(error));
   } finally {
     hideBusy();
   }
@@ -3617,7 +3662,7 @@ function resetInteraction() {
   updateMeasureActions();
 }
 
-async function handleFiles(fileList) {
+async function handleFiles(fileList, options = {}) {
   const files = [...fileList];
   if (!files.length) {
     return;
@@ -3660,6 +3705,9 @@ async function handleFiles(fileList) {
 
     setBusyText(t('busy.loading'));
     await selectSeries(0, token);
+    if (!options.fromRecent && token === state.loadToken) {
+      saveRecentExam(files, state.seriesList).catch(() => {});
+    }
     if (skipped && token === state.loadToken) {
       showToast(t('toast.skipped', { n: skipped }));
     }
@@ -3728,6 +3776,215 @@ function closeStudy() {
   }
 }
 
+/* ---------- Recent exams (local IndexedDB) ---------- */
+
+const RECENT_DB_NAME = 'dicomViewerRecent';
+const RECENT_STORE = 'exams';
+const RECENT_LIMIT = 4;
+const RECENT_MAX_BYTES = 400 * 1024 * 1024;
+
+function recentDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(RECENT_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(RECENT_STORE, { keyPath: 'id' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function recentTx(db, mode, action) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(RECENT_STORE, mode);
+    const store = tx.objectStore(RECENT_STORE);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+    action(store);
+  });
+}
+
+async function recentGetAll() {
+  const db = await recentDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction(RECENT_STORE, 'readonly').objectStore(RECENT_STORE).getAll();
+      request.onsuccess = () => resolve(request.result ?? []);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function recentDelete(id) {
+  const db = await recentDb();
+  try {
+    await recentTx(db, 'readwrite', (store) => store.delete(id));
+  } finally {
+    db.close();
+  }
+}
+
+async function recentClear() {
+  const db = await recentDb();
+  try {
+    await recentTx(db, 'readwrite', (store) => store.clear());
+  } finally {
+    db.close();
+  }
+}
+
+function formatBytesCompact(bytes) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${Math.round(bytes / (1024 * 1024))} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+// Keep up to RECENT_LIMIT source uploads on-device so exams reopen without re-picking zips.
+async function saveRecentExam(files, seriesList) {
+  if (!('indexedDB' in window) || !files.length) {
+    return;
+  }
+  const size = files.reduce((sum, file) => sum + (file.size || 0), 0);
+  if (size > RECENT_MAX_BYTES) {
+    return;
+  }
+  const first = seriesList[0] ?? {};
+  const record = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: files.length === 1 ? files[0].name : `${files[0].name} +${files.length - 1}`,
+    createdAt: Date.now(),
+    size,
+    patient: first.patientName ?? '',
+    studyDate: first.studyDate ?? '',
+    modality: first.modality ?? '',
+    seriesCount: seriesList.length,
+    files: files.map((file) => ({
+      name: file.name,
+      type: file.type || '',
+      lastModified: file.lastModified || Date.now(),
+      blob: file,
+    })),
+  };
+  try {
+    const db = await recentDb();
+    try {
+      await recentTx(db, 'readwrite', (store) => store.put(record));
+      const all = await new Promise((resolve, reject) => {
+        const request = db.transaction(RECENT_STORE, 'readonly').objectStore(RECENT_STORE).getAll();
+        request.onsuccess = () => resolve(request.result ?? []);
+        request.onerror = () => reject(request.error);
+      });
+      const stale = all.sort((a, b) => b.createdAt - a.createdAt).slice(RECENT_LIMIT);
+      if (stale.length) {
+        await recentTx(db, 'readwrite', (store) => {
+          for (const old of stale) {
+            store.delete(old.id);
+          }
+        });
+      }
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    console.warn('recent save failed', error);
+    showToast(t('toast.recentFailed'));
+  }
+}
+
+async function openRecentRecord(record) {
+  const files = record.files.map(
+    (item) => new File([item.blob], item.name, { type: item.type || '', lastModified: item.lastModified || Date.now() }),
+  );
+  await handleFiles(files, { fromRecent: true });
+}
+
+function renderRecentList(container) {
+  const refresh = async () => {
+    container.replaceChildren();
+    const heading = document.createElement('h3');
+    heading.className = 'recent-heading';
+    heading.textContent = t('recent.title');
+    container.append(heading);
+    let records = [];
+    try {
+      records = (await recentGetAll()).sort((a, b) => b.createdAt - a.createdAt);
+    } catch {
+      records = [];
+    }
+    if (!records.length) {
+      const empty = document.createElement('p');
+      empty.className = 'open-hint';
+      empty.textContent = t('recent.empty');
+      container.append(empty);
+      return;
+    }
+    for (const record of records) {
+      const row = document.createElement('div');
+      row.className = 'recent-row';
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'ghost-btn recent-item';
+      open.dataset.recent = record.id;
+      open.textContent = [
+        record.modality,
+        record.patient,
+        formatDate(record.studyDate),
+        t('recent.series', { n: record.seriesCount }),
+        formatBytesCompact(record.size),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      open.addEventListener('click', () => {
+        closeSheet();
+        openRecentRecord(record).catch((error) => {
+          console.error(error);
+          showToast(t('toast.readError'));
+        });
+      });
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'recent-del';
+      del.textContent = '✕';
+      del.title = t('recent.delete');
+      del.setAttribute('aria-label', t('recent.delete'));
+      del.addEventListener('click', async () => {
+        try {
+          await recentDelete(record.id);
+        } catch {
+          // ignore storage errors
+        }
+        await refresh();
+      });
+      row.append(open, del);
+      container.append(row);
+    }
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'lang-link recent-clear';
+    clear.textContent = t('recent.clear');
+    clear.addEventListener('click', async () => {
+      try {
+        await recentClear();
+      } catch {
+        // ignore storage errors
+      }
+      await refresh();
+    });
+    const hint = document.createElement('p');
+    hint.className = 'open-hint';
+    hint.textContent = t('recent.hint');
+    container.append(clear, hint);
+  };
+  refresh().catch(() => {});
+}
+
 // Open menu from the top-left button: files or folder can be picked again any time.
 function openOpenMenu() {
   openSheet(t('open.sheet'), (body) => {
@@ -3768,7 +4025,11 @@ function openOpenMenu() {
     hint.className = 'open-hint';
     hint.textContent = t('open.hint');
 
-    wrap.append(files, folder, pacs, hint);
+    const recentBox = document.createElement('div');
+    recentBox.className = 'recent-list';
+    renderRecentList(recentBox);
+
+    wrap.append(files, folder, pacs, hint, recentBox);
     body.append(wrap);
   });
 }
@@ -3945,6 +4206,22 @@ function bindUi() {
   });
   els.mipClipBtn.addEventListener('click', () => {
     els.mipClipPanel.hidden = !els.mipClipPanel.hidden;
+    if (!els.mipClipPanel.hidden) {
+      els.mipSlabPanel.hidden = true;
+    }
+  });
+  els.mipSlabBtn.addEventListener('click', () => {
+    els.mipSlabPanel.hidden = !els.mipSlabPanel.hidden;
+    if (!els.mipSlabPanel.hidden) {
+      els.mipClipPanel.hidden = true;
+    }
+  });
+  els.mipSlabRange.addEventListener('input', () => {
+    const percent = Math.min(100, Math.max(5, Number(els.mipSlabRange.value) || 100));
+    state.mipSlab = percent / 100;
+    els.mipSlabValue.textContent = `${percent}%`;
+    els.mipSlabBtn.classList.toggle('active', percent < 100);
+    state.mip?.setSlab?.(state.mipSlab);
   });
   els.mipClipAxis.addEventListener('click', () => {
     state.mipClip.axis = (state.mipClip.axis + 1) % 3;

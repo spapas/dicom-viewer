@@ -1395,6 +1395,15 @@ body.mpr-mode #overlay-bl {
   display: none;
 }
 
+.mip-slab-panel {
+  bottom: 100px;
+}
+
+.mip-slab-panel #mip-slab-value {
+  min-width: 38px;
+  text-align: right;
+}
+
 .mip-clip-panel button {
   min-width: 28px;
   height: 28px;
@@ -1473,6 +1482,55 @@ body.mpr-mode #overlay-bl {
   border-color: var(--glass-accent);
   background: var(--glass-accent);
   color: #04211d;
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.recent-heading {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.recent-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.recent-item {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.recent-del {
+  flex: 0 0 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--chrome-2);
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.recent-del:active {
+  background: var(--hover);
+}
+
+.recent-clear {
+  align-self: flex-start;
 }
 
 .wl-custom {

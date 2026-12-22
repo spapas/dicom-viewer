@@ -194,6 +194,7 @@ export function createMprView({
   volume,
   window: initialWindow,
   invert = false,
+  initialZ = null,
   getMode,
   getObliqueLabel,
   onCrosshair,
@@ -212,7 +213,9 @@ export function createMprView({
   const crosshair = {
     x: Math.floor(volume.cols / 2),
     y: Math.floor(volume.rows / 2),
-    z: Math.floor(volume.slices / 2),
+    z: Number.isFinite(initialZ)
+      ? Math.min(volume.slices - 1, Math.max(0, Math.round(initialZ)))
+      : Math.floor(volume.slices / 2),
   };
   const measurements = [];
   const pending = { mode: null, plane: null, slice: -1, points: [] };
