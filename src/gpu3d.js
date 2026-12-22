@@ -155,7 +155,7 @@ uniform vec3 uDims, uSpacing, uCenter, uRight, uUp, uDir, uLight, uLight2;
 uniform vec3 uHalfBox, uClipMax;
 uniform vec2 uPan, uJitter;
 uniform float uWorldPerPix, uLow, uInvWidth, uInvert, uMode, uStep;
-uniform float uT0, uT1, uOpacity, uEarlyExit, uRayJitter, uSampleScale;
+uniform float uT0, uT1, uOpacity, uEarlyExit, uRayJitter, uSampleScale, uBaseGamma;
 
 // Rays live in a box centered on the origin; the 3D texture expects 0..1 coordinates.
 vec3 samplePos(vec3 rel) { return rel / (uDims * uSpacing) + 0.5; }
@@ -223,7 +223,7 @@ void main() {
           occ = clamp(occ / 2.25, 0.0, 1.0);
           float shade = 0.2 + 0.62 * key * (1.0 - 0.55 * occ) + 0.2 * fill + spec * (1.0 - 0.45 * occ);
           float depth = clamp((t - tNear) / rayLen, 0.0, 1.0);
-          float base = clamp((val - uLow) * uInvWidth, 0.0, 1.0) * 255.0;
+          float base = pow(clamp((val - uLow) * uInvWidth, 0.0, 1.0), uBaseGamma) * 255.0;
           vec3 tint = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.96, 0.88), smoothstep(0.35, 0.9, base / 255.0));
           float brightness = shade * (1.0 - 0.22 * depth);
           acc += (1.0 - accA) * alpha * base * tint * brightness;
@@ -372,7 +372,7 @@ export function createGpuView({
   const blitTex = gl.getUniformLocation(blitProgram, 'uTex');
 
   const u = {};
-  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uJitter', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit', 'uRayJitter', 'uSampleScale']) {
+  for (const name of ['uVol', 'uRes', 'uDims', 'uSpacing', 'uCenter', 'uRight', 'uUp', 'uDir', 'uLight', 'uLight2', 'uHalfBox', 'uClipMax', 'uPan', 'uJitter', 'uWorldPerPix', 'uLow', 'uInvWidth', 'uInvert', 'uMode', 'uStep', 'uT0', 'uT1', 'uOpacity', 'uEarlyExit', 'uRayJitter', 'uSampleScale', 'uBaseGamma']) {
     u[name] = gl.getUniformLocation(program, name);
   }
 
@@ -515,6 +515,7 @@ export function createGpuView({
     gl.uniform1f(u.uT1, preset ? 1 : isCt ? VOLUME_T1 : MR_VOLUME_T1);
     gl.uniform1f(u.uOpacity, preset?.opacity ?? (isCt ? VOLUME_OPACITY : MR_VOLUME_OPACITY));
     gl.uniform1f(u.uEarlyExit, VOLUME_EARLY_EXIT);
+    gl.uniform1f(u.uBaseGamma, preset?.gamma ?? 1);
 
     const samples = preview ? 1 : (coarse ? SAMPLES_COARSE : SAMPLES_FINE);
     if (samples <= 1) {

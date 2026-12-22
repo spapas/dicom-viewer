@@ -39,11 +39,12 @@ const MIP_PRESETS = {
   lung: { low: -950, high: -300, opacity: 0.3 },
   angio: { low: 130, high: 650, opacity: 0.6 },
 };
-// MR signal is arbitrary, so MR presets are fractions of the series display window.
+// MR presets use volume percentiles when available; these window fractions are the fallback.
 const MR_PRESETS = {
   soft: { low: 0.05, high: 0.55, opacity: 0.07 },
   bright: { low: 0.4, high: 0.95, opacity: 0.12 },
 };
+const MR_STATS_STEP = 20000;
 const MIP_PRESET_IDS = ['auto', ...Object.keys(MIP_PRESETS)];
 const MR_PRESET_IDS = ['auto', ...Object.keys(MR_PRESETS)];
 const CLIP_AXIS_LABELS = ['X', 'Y', 'Z'];
@@ -1839,13 +1840,49 @@ function currentMipPresetIds() {
   return currentSeriesIsCt() ? MIP_PRESET_IDS : MR_PRESET_IDS;
 }
 
-// CT presets are absolute Hounsfield ranges; MR presets resolve against the display window.
+// Sampled volume percentiles drive MR transfer functions without relying on arbitrary W/L.
+function computeVolumeStats(volume) {
+  const data = volume.data;
+  const stride = Math.max(1, Math.floor(data.length / MR_STATS_STEP));
+  const sample = [];
+  for (let i = 0; i < data.length; i += stride) {
+    sample.push(data[i]);
+  }
+  sample.sort((a, b) => a - b);
+  const pick = (q) => sample[Math.min(sample.length - 1, Math.max(0, Math.floor(q * (sample.length - 1))))];
+  return {
+    p75: pick(0.75),
+    p80: pick(0.8),
+    p85: pick(0.85),
+    p90: pick(0.9),
+    p92: pick(0.92),
+    p95: pick(0.95),
+    p97: pick(0.97),
+    p99: pick(0.99),
+    max: sample[sample.length - 1],
+  };
+}
+
+// CT presets are absolute Hounsfield ranges; MR presets use volume percentiles (fallback: display window).
 function resolveMipPreset() {
-  if (state.mipPreset === 'auto') {
+  if (currentSeriesIsCt()) {
+    return state.mipPreset === 'auto' ? null : MIP_PRESETS[state.mipPreset] ?? null;
+  }
+  const stats = state.mipVolume?.stats;
+  if (stats) {
+    if (state.mipPreset === 'auto') {
+      return { low: stats.p85, high: stats.p99, opacity: 0.42, gamma: 0.55 };
+    }
+    if (state.mipPreset === 'soft') {
+      return { low: stats.p75, high: stats.p97, opacity: 0.2, gamma: 0.6 };
+    }
+    if (state.mipPreset === 'bright') {
+      return { low: stats.p90, high: stats.max, opacity: 0.5, gamma: 0.7 };
+    }
     return null;
   }
-  if (currentSeriesIsCt()) {
-    return MIP_PRESETS[state.mipPreset] ?? null;
+  if (state.mipPreset === 'auto') {
+    return null;
   }
   const relative = MR_PRESETS[state.mipPreset];
   if (!relative) {
@@ -2091,12 +2128,13 @@ function enterMip() {
       if (token !== state.mipToken) {
         return;
       }
+      volume.stats = computeVolumeStats(volume);
       state.mipDefaultWindow = series._defaultWindow ? { ...series._defaultWindow } : { ...initialWindow };
       state.mipVolume = volume;
       state.mipWindow = { ...initialWindow };
       state.mipInvert = state.inverted;
-      // Volume rendering works for both CT and MR; MIP stays one tap away.
-      state.mipStyle = 'volume';
+      // CT reads best as shaded volume; MR's arbitrary signal reads best as high-contrast MIP.
+      state.mipStyle = currentSeriesIsCt() ? 'volume' : 'mip';
       resetMipTools();
       els.mipView.hidden = false;
       document.body.classList.add('mip-mode');
