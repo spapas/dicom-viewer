@@ -140,40 +140,114 @@ function parseInstance(file, buffer) {
   };
 }
 
+const PROBE_BYTES = 256 * 1024;
+const YIELD_EVERY = 24;
+
+// Stream a zip in a module worker; resolves with extracted files as Blobs wrapped in File.
+function unzipInWorker(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./zip-worker.js', import.meta.url), { type: 'module' });
+    const out = [];
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      worker.terminate();
+      fn(value);
+    };
+    worker.onmessage = (event) => {
+      const message = event.data;
+      if (message.type === 'file') {
+        out.push(new File([message.blob], message.name, { type: 'application/dicom' }));
+        return;
+      }
+      if (message.type === 'progress') {
+        onProgress?.(message.loaded, message.total);
+        return;
+      }
+      if (message.type === 'done') {
+        finish(resolve, { files: out, found: message.found });
+        return;
+      }
+      finish(reject, new Error(message.message || 'zip worker failed'));
+    };
+    worker.onerror = (event) => finish(reject, new Error(event.message || 'zip worker error'));
+    worker.postMessage({ id: Date.now(), file });
+  });
+}
+
+// Synchronous fallback (Node tests / environments without module workers).
+function unzipSyncEntries(buffer) {
+  const entries = unzipSync(new Uint8Array(buffer));
+  const files = [];
+  for (const [path, bytes] of Object.entries(entries)) {
+    if (isJunkEntry(path)) {
+      continue;
+    }
+    files.push(new File([bytes], path.split('/').pop(), { type: 'application/dicom' }));
+  }
+  return files;
+}
+
 // Unwrap .zip archives into individual files so the picker can accept them.
-export async function expandInputs(files) {
+// onProgress(loadedBytes, totalZipBytes) reports streaming extraction progress.
+export async function expandInputs(files, { onProgress } = {}) {
   const result = [];
   let skipped = 0;
+  const plans = [];
+  let totalZipBytes = 0;
 
   for (const file of files) {
     const head = new Uint8Array(await file.slice(0, ZIP_MAGIC.length).arrayBuffer());
-    if (!isZip(file.name, head)) {
-      result.push(file);
-      continue;
-    }
+    const zip = isZip(file.name, head);
     // Archives sitting inside a picked folder are redundant (their DICOMs are already there).
-    if (file.webkitRelativePath) {
+    if (zip && file.webkitRelativePath) {
       skipped++;
       continue;
     }
+    if (zip) {
+      totalZipBytes += file.size || 0;
+    }
+    plans.push({ file, zip });
+  }
 
-    try {
-      const entries = unzipSync(new Uint8Array(await file.arrayBuffer()));
-      let found = false;
-      for (const [path, bytes] of Object.entries(entries)) {
-        if (isJunkEntry(path)) {
-          continue;
-        }
-        const name = path.split('/').pop();
-        result.push(new File([bytes], name, { type: 'application/dicom' }));
-        found = true;
+  let doneZipBytes = 0;
+  for (const { file, zip } of plans) {
+    if (!zip) {
+      result.push(file);
+      continue;
+    }
+    const baseProgress = doneZipBytes;
+    const report = (loaded) => {
+      if (totalZipBytes) {
+        onProgress?.(baseProgress + loaded, totalZipBytes);
       }
-      if (!found) {
+    };
+    try {
+      let extracted = null;
+      if (typeof Worker !== 'undefined') {
+        try {
+          const workerResult = await unzipInWorker(file, report);
+          extracted = workerResult.files;
+        } catch (error) {
+          console.warn('zip worker failed, falling back to sync unzip', error);
+        }
+      }
+      if (!extracted) {
+        extracted = unzipSyncEntries(await file.arrayBuffer());
+      }
+      if (extracted.length) {
+        result.push(...extracted);
+      } else {
         skipped++;
       }
     } catch {
       skipped++;
     }
+    doneZipBytes += file.size || 0;
+    report(file.size || 0);
   }
 
   return { files: result, skipped };
@@ -208,6 +282,10 @@ export async function collectInstances(files, onProgress) {
 
   for (let i = 0; i < files.length; i++) {
     onProgress?.(i + 1, files.length);
+    if (i && i % YIELD_EVERY === 0) {
+      // Keep the UI responsive while parsing hundreds of files.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
     const file = files[i];
     if (!isCandidate(file.name)) {
       skipped++;
@@ -221,7 +299,15 @@ export async function collectInstances(files, onProgress) {
       continue;
     }
 
-    const instance = parseInstance(file, await file.arrayBuffer());
+    // Only the header matters (parse stops at PixelData); read a prefix first and
+    // fall back to the full file when the header is unusually large.
+    let instance = null;
+    if (file.size > PROBE_BYTES) {
+      instance = parseInstance(file, await file.slice(0, PROBE_BYTES).arrayBuffer());
+    }
+    if (!instance) {
+      instance = parseInstance(file, await file.arrayBuffer());
+    }
     if (instance) {
       instances.push(instance);
     } else {

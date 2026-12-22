@@ -3981,7 +3981,14 @@ async function handleFiles(fileList, options = {}) {
   showBusy(t('busy.reading'));
 
   try {
-    const expanded = await expandInputs(files);
+    setBusyText(t('busy.unzip', { pct: 0 }));
+    const expanded = await expandInputs(files, {
+      onProgress: (loaded, total) => {
+        if (token === state.loadToken && total) {
+          setBusyText(t('busy.unzip', { pct: Math.min(100, Math.round((loaded / total) * 100)) }));
+        }
+      },
+    });
     if (token !== state.loadToken) {
       return;
     }
