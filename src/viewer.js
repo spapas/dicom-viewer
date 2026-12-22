@@ -512,8 +512,8 @@ export function indexToViewport(index) {
   }
 }
 
-// Mean / SD / min / max (HU on CT, signal otherwise) and area inside a pixel-space circle.
-export function sampleCircleStats(cx, cy, radius) {
+// Mean / SD / min / max (HU on CT, signal otherwise) and area inside a pixel-space ellipse.
+export function sampleEllipseStats(cx, cy, rx, ry) {
   const info = viewport?.getImageData?.();
   const scalar = info?.scalarData;
   if (!scalar) {
@@ -528,11 +528,12 @@ export function sampleCircleStats(cx, cy, radius) {
     slope = image?.slope ?? 1;
     intercept = image?.intercept ?? 0;
   }
-  const x0 = Math.max(0, Math.floor(cx - radius));
-  const x1 = Math.min(cols - 1, Math.ceil(cx + radius));
-  const y0 = Math.max(0, Math.floor(cy - radius));
-  const y1 = Math.min(rows - 1, Math.ceil(cy + radius));
-  const r2 = radius * radius;
+  const radX = Math.max(0.5, rx);
+  const radY = Math.max(0.5, ry);
+  const x0 = Math.max(0, Math.floor(cx - radX));
+  const x1 = Math.min(cols - 1, Math.ceil(cx + radX));
+  const y0 = Math.max(0, Math.floor(cy - radY));
+  const y1 = Math.min(rows - 1, Math.ceil(cy + radY));
   let count = 0;
   let sum = 0;
   let sumSq = 0;
@@ -540,10 +541,10 @@ export function sampleCircleStats(cx, cy, radius) {
   let max = -Infinity;
 
   for (let y = y0; y <= y1; y++) {
-    const dxY = y - cy;
+    const ny = (y - cy) / radY;
     for (let x = x0; x <= x1; x++) {
-      const dx = x - cx;
-      if (dx * dx + dxY * dxY > r2) {
+      const nx = (x - cx) / radX;
+      if (nx * nx + ny * ny > 1) {
         continue;
       }
       const value = scalar[y * cols + x] * slope + intercept;
@@ -564,7 +565,7 @@ export function sampleCircleStats(cx, cy, radius) {
   const mean = sum / count;
   const sd = Math.sqrt(Math.max(0, sumSq / count - mean * mean));
   const spacing = info.spacing ?? [1, 1, 1];
-  const areaCm2 = (Math.PI * radius * radius * Math.abs(spacing[0] * spacing[1])) / 100;
+  const areaCm2 = (Math.PI * radX * radY * Math.abs(spacing[0] * spacing[1])) / 100;
   const modality = viewport.modality || '';
   return {
     mean,
@@ -575,6 +576,10 @@ export function sampleCircleStats(cx, cy, radius) {
     areaCm2,
     unit: modality === 'CT' ? 'HU' : '',
   };
+}
+
+export function sampleCircleStats(cx, cy, radius) {
+  return sampleEllipseStats(cx, cy, radius, radius);
 }
 
 // Geometry / presentation helpers used when burning annotations into exported images.

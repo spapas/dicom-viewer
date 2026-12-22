@@ -169,6 +169,7 @@ const els = {
   flipBtn: $('flip-btn'),
   clearMeasureBtn: $('clear-measure-btn'),
   undoBtn: $('undo-btn'),
+  redoBtn: $('redo-btn'),
   langBtn: $('lang-btn'),
   themeBtn: $('theme-btn'),
   installBtn: $('install-btn'),
@@ -181,6 +182,7 @@ const els = {
   measureCount: $('measure-count'),
   measureListBtn: $('measure-list-btn'),
   measureUndoBtn: $('measure-undo-btn'),
+  measureRedoBtn: $('measure-redo-btn'),
   measureClearBtn: $('measure-clear-btn'),
   patientName: $('patient-name'),
   studyDesc: $('study-desc'),
@@ -212,6 +214,8 @@ const state = {
   measureMode: null,
   measurements: [],
   pendingMeasure: { imageId: '', points: [] },
+  undoStack: [],
+  redoStack: [],
   hoverWorld: null,
   roiMode: false,
   rois: [],
@@ -976,6 +980,7 @@ function openMeasureManagerSheet() {
           location: t('measure.slice', { n: slice + 1 }),
           jump: slice >= 0 ? () => viewer.setSlice(slice) : null,
           remove: () => {
+            pushMarksHistory();
             state.measurements.splice(index, 1);
             renderOverlay();
           },
@@ -989,6 +994,7 @@ function openMeasureManagerSheet() {
           location: `${t('measure.slice', { n: slice + 1 })} · ${roi.stats.areaCm2.toFixed(2)} cm²`,
           jump: slice >= 0 ? () => viewer.setSlice(slice) : null,
           remove: () => {
+            pushMarksHistory();
             state.rois.splice(index, 1);
             renderOverlay();
           },
@@ -1368,26 +1374,37 @@ function renderMeasurements() {
     rois.push({ ...state.pendingRoi, pending: true });
   }
   for (const roi of rois) {
+    const rx = roi.rx ?? roi.radius ?? 1;
+    const ry = roi.ry ?? roi.radius ?? rx;
     const center = viewer.indexToViewport([roi.cx, roi.cy]);
-    const edge = viewer.indexToViewport([roi.cx + roi.radius, roi.cy]);
-    if (!center || !edge) {
+    const xEdge = viewer.indexToViewport([roi.cx + rx, roi.cy]);
+    const yEdge = viewer.indexToViewport([roi.cx, roi.cy + ry]);
+    if (!center || !xEdge || !yEdge) {
       continue;
     }
-    const radius = Math.max(3, Math.hypot(edge[0] - center[0], edge[1] - center[1]));
+    const vx = [xEdge[0] - center[0], xEdge[1] - center[1]];
+    const vy = [yEdge[0] - center[0], yEdge[1] - center[1]];
+    const matrix = `matrix(${vx[0]} ${vx[1]} ${vy[0]} ${vy[1]} ${center[0]} ${center[1]})`;
+    const extent = Math.max(Math.hypot(vx[0], vx[1]), Math.hypot(vy[0], vy[1]));
     svg.append(
-      svgEl('circle', {
-        cx: center[0],
-        cy: center[1],
-        r: radius,
+      svgEl('ellipse', {
+        cx: 0,
+        cy: 0,
+        rx: 1,
+        ry: 1,
+        transform: matrix,
         fill: 'rgba(45,212,191,0.08)',
         stroke: 'rgba(0,0,0,0.55)',
         'stroke-width': 4,
+        'vector-effect': 'non-scaling-stroke',
       }),
     );
     const ring = {
-      cx: center[0],
-      cy: center[1],
-      r: radius,
+      cx: 0,
+      cy: 0,
+      rx: 1,
+      ry: 1,
+      transform: matrix,
       fill: 'none',
       stroke: MEASURE_COLOR,
       'stroke-width': 2,
@@ -1395,13 +1412,13 @@ function renderMeasurements() {
     if (roi.pending) {
       ring['stroke-dasharray'] = '5 4';
     }
-    svg.append(svgEl('circle', ring));
+    svg.append(svgEl('ellipse', ring));
     if (roi.stats) {
       const unit = roi.stats.unit ? ` ${roi.stats.unit}` : '';
       const line1 = `ROI ${roi.stats.mean.toFixed(0)}${unit} ± ${roi.stats.sd.toFixed(0)}`;
       const line2 = `min ${roi.stats.min.toFixed(0)} · max ${roi.stats.max.toFixed(0)} · ${roi.stats.areaCm2.toFixed(2)} cm²`;
-      addSvgLabel(svg, center[0], center[1] - radius - 4, line1);
-      addSvgLabel(svg, center[0], center[1] - radius - 26, line2);
+      addSvgLabel(svg, center[0], center[1] - extent - 4, line1);
+      addSvgLabel(svg, center[0], center[1] - extent - 26, line2);
     }
   }
 
@@ -1423,9 +1440,38 @@ function renderMeasurements() {
   }
 }
 
+function snapshotMarks() {
+  return {
+    measurements: state.measurements.map((m) => ({ ...m, points: m.points.map((p) => [...p]) })),
+    rois: state.rois.map((r) => ({ ...r, stats: { ...r.stats } })),
+  };
+}
+
+function pushMarksHistory() {
+  if (state.mpr) {
+    return;
+  }
+  state.undoStack.push(snapshotMarks());
+  if (state.undoStack.length > 50) {
+    state.undoStack.shift();
+  }
+  state.redoStack = [];
+}
+
+function restoreMarks(snapshot) {
+  state.measurements = snapshot.measurements;
+  state.rois = snapshot.rois;
+  state.pendingMeasure = { imageId: '', points: [] };
+  state.hoverWorld = null;
+  state.pendingRoi = null;
+  renderMeasurements();
+}
+
 function clearMeasurements() {
   if (state.mpr) {
     state.mpr.clearMeasurements();
+  } else if (state.measurements.length || state.rois.length) {
+    pushMarksHistory();
   }
   state.measurements = [];
   state.pendingMeasure = { imageId: '', points: [] };
@@ -1445,12 +1491,22 @@ function undoLast() {
   }
   if (state.pendingMeasure.points.length) {
     state.pendingMeasure.points.pop();
-  } else if (state.measurements.length) {
-    state.measurements.pop();
-  } else if (state.rois.length) {
-    state.rois.pop();
+    renderMeasurements();
+    return;
   }
-  renderMeasurements();
+  if (!state.undoStack.length) {
+    return;
+  }
+  state.redoStack.push(snapshotMarks());
+  restoreMarks(state.undoStack.pop());
+}
+
+function redoLast() {
+  if (state.mpr || state.mip || !state.redoStack.length) {
+    return;
+  }
+  state.undoStack.push(snapshotMarks());
+  restoreMarks(state.redoStack.pop());
 }
 
 function onRoiPointerDown(event) {
@@ -1472,7 +1528,8 @@ function onRoiPointerDown(event) {
     imageId,
     cx: index[0],
     cy: index[1],
-    radius: 1,
+    rx: 1,
+    ry: 1,
     pointerId: event.pointerId,
   };
   renderMeasurements();
@@ -1488,7 +1545,8 @@ function onRoiPointerMove(event) {
   if (!index) {
     return;
   }
-  pending.radius = Math.max(1, Math.hypot(index[0] - pending.cx, index[1] - pending.cy));
+  pending.rx = Math.max(1, Math.abs(index[0] - pending.cx));
+  pending.ry = Math.max(1, Math.abs(index[1] - pending.cy));
   renderMeasurements();
 }
 
@@ -1499,14 +1557,16 @@ function onRoiPointerUp(event) {
   }
   state.pendingRoi = null;
   els.viewport.releasePointerCapture?.(event.pointerId);
-  if (pending.radius >= 2) {
-    const stats = viewer.sampleCircleStats(pending.cx, pending.cy, pending.radius);
+  if (pending.rx >= 1.5 || pending.ry >= 1.5) {
+    const stats = viewer.sampleEllipseStats(pending.cx, pending.cy, pending.rx, pending.ry);
     if (stats) {
+      pushMarksHistory();
       state.rois.push({
         imageId: pending.imageId,
         cx: pending.cx,
         cy: pending.cy,
-        radius: pending.radius,
+        rx: pending.rx,
+        ry: pending.ry,
         stats,
       });
     }
@@ -1535,6 +1595,7 @@ function onMeasurePointerDown(event) {
   const needed = state.measureMode === 'distance' ? 2 : 3;
   if (state.pendingMeasure.points.length >= needed) {
     const points = state.pendingMeasure.points;
+    pushMarksHistory();
     state.measurements.push({
       type: state.measureMode,
       imageId,
@@ -2833,15 +2894,22 @@ function drawBaseAnnotations(base) {
     if (roi.imageId !== imageId) {
       continue;
     }
+    const rx = roi.rx ?? roi.radius ?? 1;
+    const ry = roi.ry ?? roi.radius ?? rx;
     const center = map(roi.cx, roi.cy);
-    const edge = map(roi.cx + roi.radius, roi.cy);
-    const radius = Math.hypot(edge[0] - center[0], edge[1] - center[1]);
-    if (!Number.isFinite(radius) || radius < 1) {
+    const xEdge = map(roi.cx + rx, roi.cy);
+    const yEdge = map(roi.cx, roi.cy + ry);
+    const vx = [xEdge[0] - center[0], xEdge[1] - center[1]];
+    const vy = [yEdge[0] - center[0], yEdge[1] - center[1]];
+    const radiusX = Math.hypot(vx[0], vx[1]);
+    const radiusY = Math.hypot(vy[0], vy[1]);
+    if (!Number.isFinite(radiusX) || !Number.isFinite(radiusY) || radiusX < 1 || radiusY < 1) {
       continue;
     }
+    const rotation = Math.atan2(vx[1], vx[0]);
     ctx.save();
     ctx.beginPath();
-    ctx.arc(center[0], center[1], radius, 0, Math.PI * 2);
+    ctx.ellipse(center[0], center[1], radiusX, radiusY, rotation, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(45,212,191,0.08)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(0,0,0,.55)';
@@ -2851,15 +2919,16 @@ function drawBaseAnnotations(base) {
     ctx.lineWidth = unit;
     ctx.stroke();
     ctx.restore();
+    const extent = Math.max(radiusX, radiusY);
     const unitText = roi.stats.unit ? ` ${roi.stats.unit}` : '';
     label(
       center[0],
-      center[1] - radius - fontSize * 0.2,
+      center[1] - extent - fontSize * 0.2,
       `ROI ${roi.stats.mean.toFixed(0)}${unitText} ± ${roi.stats.sd.toFixed(0)}`,
     );
     label(
       center[0],
-      center[1] - radius - fontSize * 1.8,
+      center[1] - extent - fontSize * 1.8,
       `min ${roi.stats.min.toFixed(0)} · max ${roi.stats.max.toFixed(0)} · ${roi.stats.areaCm2.toFixed(2)} cm²`,
     );
   }
@@ -2979,7 +3048,8 @@ function exportMeasurementsJson() {
       imageId: roi.imageId,
       sliceIndex: series?.imageIds?.indexOf(roi.imageId) ?? null,
       center: { x: Number(roi.cx.toFixed(2)), y: Number(roi.cy.toFixed(2)) },
-      radiusPx: Number(roi.radius.toFixed(2)),
+      rxPx: Number((roi.rx ?? roi.radius ?? 1).toFixed(2)),
+      ryPx: Number((roi.ry ?? roi.radius ?? roi.rx ?? 1).toFixed(2)),
       ...roi.stats,
     })),
   };
@@ -3647,6 +3717,8 @@ function resetInteraction() {
   state.measureMode = null;
   state.measurements = [];
   state.pendingMeasure = { imageId: '', points: [] };
+  state.undoStack = [];
+  state.redoStack = [];
   state.hoverWorld = null;
   state.roiMode = false;
   state.rois = [];
@@ -4183,6 +4255,7 @@ function bindUi() {
     showToast(t('toast.cleared'));
   });
   els.undoBtn.addEventListener('click', undoLast);
+  els.redoBtn.addEventListener('click', redoLast);
   els.mipZoomIn.addEventListener('click', () => state.mip?.zoomBy(1.25));
   els.mipZoomOut.addEventListener('click', () => state.mip?.zoomBy(0.8));
   els.mipResetBtn.addEventListener('click', () => state.mip?.resetView());
@@ -4243,6 +4316,7 @@ function bindUi() {
 
   els.measureListBtn.addEventListener('click', openMeasureManagerSheet);
   els.measureUndoBtn.addEventListener('click', undoLast);
+  els.measureRedoBtn.addEventListener('click', redoLast);
   els.measureClearBtn.addEventListener('click', () => {
     clearMeasurements();
     showToast(t('toast.cleared'));

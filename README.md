@@ -56,11 +56,11 @@ Files stay on your device — nothing is uploaded anywhere.
 ### Measurements & annotations
 - **Distance (mm)**: tap 2 points.
 - **Angle (°)**: tap 3 points (start, vertex, end).
-- **ROI (CT/MR)**: drag from the centre to draw a circle → mean ± SD, min/max, area in cm².
+- **ROI (CT/MR)**: drag from the centre to draw an ellipse (or circle) → mean ± SD, min/max, area in cm²; exported JSON carries `rxPx`/`ryPx`.
 - **HU / signal probe**: long-press on the image (CT shows HU, MR shows signal).
 - Works on every slice; distance/angle/ROI are kept per image and re-projected when you zoom/pan/rotate.
 - Distance and angle also work on all three **MPR** planes (per plane + slice, physical mm/° scale).
-- **Measurement manager**: floating pill with count + *List*, *Undo*, *Clear*; the list has jump-to-slice/plane and per-item delete.
+- **Measurement manager**: floating pill with count + *List*, *Undo*, *Redo*, *Clear*; snapshot history also undoes/redoes deletes and clears; the list has jump-to-slice/plane and per-item delete.
 - Burned-in **PNG export** of the current slice with measurements/ROI, mapped through rotation/flip.
 
 ### MPR (Multiplanar Reconstruction)

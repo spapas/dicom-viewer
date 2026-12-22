@@ -611,7 +611,7 @@ try {
     // --- Circular ROI with HU statistics ---
     await page.locator('.mode-btn[data-mode="roi"]').click();
     const roiCenter = pt(0.5, 0.52);
-    const roiEdge = pt(0.58, 0.52);
+    const roiEdge = pt(0.6, 0.58);
     await page.mouse.move(...roiCenter);
     await page.mouse.down();
     await page.mouse.move(...roiEdge, { steps: 6 });
@@ -625,9 +625,9 @@ try {
       roiLabels.length === 2 &&
         /^ROI -?\d+( HU)? ± \d+$/.test(roiLabels[0]) &&
         /^min -?\d+ · max -?\d+ · \d+\.\d+ cm²$/.test(roiLabels[1]),
-      'circular ROI shows mean/SD/min/max/area',
+      'ellipse ROI shows mean/SD/min/max/area',
     );
-    assert((await page.locator('#measure-layer circle').count()) >= 2, 'ROI circle drawn on overlay');
+    assert((await page.locator('#measure-layer ellipse').count()) >= 2, 'ROI ellipse drawn on overlay');
     assert(
       (await page.locator('#measure-actions').isVisible()) &&
         (await page.locator('#measure-count').textContent()) === '3',
@@ -720,19 +720,24 @@ try {
     await page.waitForSelector('#sheet', { state: 'hidden' });
     assert((await page.locator('#measure-layer text').count()) === 3, 'deleting from list removes that measurement');
 
-    // --- Undo removes the last overlays one by one ---
+    // --- Undo restores the deleted measurement, then removes overlays; redo brings them back ---
     await page.locator('#undo-btn').click();
-    await page.waitForFunction(
-      () => [...document.querySelectorAll('#measure-layer text')].every((t) => !/mm$|°$/.test(t.textContent)),
-      null,
-      { timeout: 5000 },
-    );
-    console.log('ok - undo removes last measurement');
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer text').length === 4, null, {
+      timeout: 5000,
+    });
+    console.log('ok - undo restores deleted measurement');
     await page.locator('#undo-btn').click();
-    await page.waitForFunction(() => document.querySelectorAll('#measure-layer circle').length === 0, null, {
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer ellipse').length === 0, null, {
       timeout: 5000,
     });
     console.log('ok - undo removes ROI');
+    await page.locator('#redo-btn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#measure-layer ellipse').length === 2, null, {
+      timeout: 5000,
+    });
+    console.log('ok - redo restores ROI');
+    await page.locator('#measure-clear-btn').click();
+    await page.waitForFunction(() => document.getElementById('measure-actions').hidden, null, { timeout: 5000 });
     await page.locator('.mode-btn[data-mode="scroll"]').click();
     assert(await page.locator('#measure-actions').isHidden(), 'measure actions bar hides when empty');
 
